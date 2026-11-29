@@ -1,6 +1,6 @@
 use crate::platform::windows::device::GUID_NETWORK_ADAPTER;
 use crate::platform::windows::ffi;
-use crate::platform::windows::ffi::decode_utf16;
+use crate::platform::windows::ffi::{decode_utf16, net_luid};
 use scopeguard::{guard, ScopeGuard};
 use std::io;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -22,17 +22,6 @@ use windows_sys::Win32::{
     System::Registry::{KEY_NOTIFY, KEY_QUERY_VALUE, REG_NOTIFY_CHANGE_NAME},
 };
 use winreg::RegKey;
-
-/// Builds a `NET_LUID_LH` from its `NetLuidIndex` and `IfType` bitfields.
-///
-/// `Value` layout, matching the C bitfields `Reserved:24; NetLuidIndex:24;
-/// IfType:16` (LSB-first on Windows' little-endian targets): `Reserved`
-/// occupies bits 0..=23, `NetLuidIndex` bits 24..=47, `IfType` bits 48..=63.
-fn net_luid(if_type: u64, net_luid_index: u64) -> NET_LUID_LH {
-    NET_LUID_LH {
-        Value: ((if_type & 0xFFFF) << 48) | ((net_luid_index & 0xFF_FFFF) << 24),
-    }
-}
 
 /// Create a new interface and returns its NET_LUID
 pub fn create_interface(component_id: &str) -> io::Result<NET_LUID_LH> {

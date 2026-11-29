@@ -455,6 +455,7 @@ impl DeviceBuilderGuard<'_> {
         self
     }
     /// Sets the `wintun.dll` file path on Windows.
+    /// An explicit path selects the external DLL even with `wintun-embed` enabled.
     #[cfg(windows)]
     pub fn wintun_file(&mut self, wintun_file: String) -> &mut Self {
         self.0.wintun_file = Some(wintun_file);
@@ -1066,6 +1067,7 @@ impl DeviceBuilder {
         self
     }
     /// Sets the `wintun.dll` file path on Windows.
+    /// An explicit path selects the external DLL even with `wintun-embed` enabled.
     #[cfg(windows)]
     pub fn wintun_file(mut self, wintun_file: String) -> Self {
         self.wintun_file = Some(wintun_file);

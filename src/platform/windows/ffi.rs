@@ -102,6 +102,17 @@ pub fn string_from_guid(guid: &GUID) -> io::Result<String> {
     }
 }
 
+/// Builds a `NET_LUID_LH` from its `NetLuidIndex` and `IfType` bitfields.
+///
+/// `Value` layout, matching the C bitfields `Reserved:24; NetLuidIndex:24;
+/// IfType:16` (LSB-first on Windows' little-endian targets): `Reserved`
+/// occupies bits 0..=23, `NetLuidIndex` bits 24..=47, `IfType` bits 48..=63.
+pub(crate) fn net_luid(if_type: u64, net_luid_index: u64) -> NET_LUID_LH {
+    NET_LUID_LH {
+        Value: ((if_type & 0xFFFF) << 48) | ((net_luid_index & 0xFF_FFFF) << 24),
+    }
+}
+
 pub fn alias_to_luid(alias: &str) -> io::Result<NET_LUID_LH> {
     let alias = encode_utf16(alias);
     let mut luid = unsafe { mem::zeroed() };

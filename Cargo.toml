@@ -79,6 +79,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 libloading = "0.9"
 
+[target.'cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+memory-module = { version = "0.4.0", features = ["module-registration"], optional = true }
+
 [target.'cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd",target_os = "netbsd"))'.dependencies]
 route_manager = "0.2.9"
 
@@ -97,6 +100,7 @@ async-ctrlc = "1.2.0"
 rand = "0.10"
 
 [features]
+wintun-embed = ["dep:memory-module"]
 default = ["address-management"]
 address-management = ["dep:netconfig-rs", "dep:ipnet", "dep:getifaddrs"]
 async = ["async_tokio"]

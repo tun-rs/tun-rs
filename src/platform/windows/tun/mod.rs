@@ -16,6 +16,10 @@ use crate::platform::windows::ffi::encode_utf16;
 
 mod adapter;
 mod adapter_win7;
+#[cfg(all(feature = "wintun-embed", not(docsrs)))]
+mod embedded;
+mod wintun_library;
+use wintun_library::WintunApi;
 mod wintun_log;
 mod wintun_raw;
 
@@ -36,7 +40,7 @@ pub struct TunDevice {
     win_tun_adapter: WinTunAdapter,
 }
 struct WinTunAdapter {
-    win_tun: Arc<wintun_raw::wintun>,
+    win_tun: Arc<WintunApi>,
     handle: wintun_raw::WINTUN_ADAPTER_HANDLE,
     event: OwnedHandle,
     ring_capacity: u32,
@@ -47,7 +51,7 @@ struct WinTunAdapter {
 unsafe impl Send for WinTunAdapter {}
 unsafe impl Sync for WinTunAdapter {}
 struct WinTunSession {
-    win_tun: Arc<wintun_raw::wintun>,
+    win_tun: Arc<WintunApi>,
     handle: wintun_raw::WINTUN_SESSION_HANDLE,
     read_event: wintun_raw::HANDLE,
 }
@@ -388,7 +392,7 @@ impl WinTunSession {
 
 impl TunDevice {
     pub fn open(
-        wintun_path: &str,
+        wintun_path: Option<&str>,
         name: &str,
         ring_capacity: u32,
         delete_driver: bool,
@@ -408,9 +412,9 @@ impl TunDevice {
         unsafe {
             let event = ffi::create_event()?;
 
-            let win_tun = wintun_raw::wintun::new(wintun_path).map_err(io::Error::other)?;
+            let win_tun = WintunApi::load(wintun_path)?;
             if wintun_log {
-                wintun_log::set_default_logger_if_unset(&win_tun);
+                win_tun.enable_logger();
             }
             let adapter = win_tun.WintunOpenAdapter(name_utf16.as_ptr());
             if adapter.is_null() {
@@ -420,7 +424,7 @@ impl TunDevice {
             win_tun.WintunGetAdapterLUID(adapter, &mut luid as *mut wintun_raw::NET_LUID);
 
             let win_tun_adapter = WinTunAdapter {
-                win_tun: Arc::new(win_tun),
+                win_tun,
                 handle: adapter,
                 state: State::default(),
                 event,
@@ -446,7 +450,7 @@ impl TunDevice {
         }
     }
     pub fn create(
-        wintun_path: &str,
+        wintun_path: Option<&str>,
         name: &str,
         description: &str,
         guid: Option<u128>,
@@ -471,9 +475,9 @@ impl TunDevice {
         unsafe {
             let event = ffi::create_event()?;
 
-            let win_tun = wintun_raw::wintun::new(wintun_path).map_err(io::Error::other)?;
+            let win_tun = WintunApi::load(wintun_path)?;
             if wintun_log {
-                wintun_log::set_default_logger_if_unset(&win_tun);
+                win_tun.enable_logger();
             }
             //SAFETY: guid is a unique integer so transmuting either all zeroes or the user's preferred
             //guid to the wintun_raw guid type is safe and will allow the windows kernel to see our GUID
@@ -488,9 +492,7 @@ impl TunDevice {
                 }
             });
 
-            //SAFETY: the function is loaded from the wintun dll properly, we are providing valid
-            //pointers, and all the strings are correct null terminated UTF-16. This safety rationale
-            //applies for all Wintun* functions below
+            // SAFETY: the UTF-16 strings and optional GUID are valid for the call.
             let adapter = win_tun.WintunCreateAdapter(
                 name_utf16.as_ptr(),
                 description_utf16.as_ptr(),
@@ -503,7 +505,7 @@ impl TunDevice {
             win_tun.WintunGetAdapterLUID(adapter, &mut luid as *mut wintun_raw::NET_LUID);
 
             let win_tun_adapter = WinTunAdapter {
-                win_tun: Arc::new(win_tun),
+                win_tun,
                 handle: adapter,
                 state: State::default(),
                 event,

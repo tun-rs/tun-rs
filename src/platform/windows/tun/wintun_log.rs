@@ -43,6 +43,10 @@ fn default_logger_(level: wintun_raw::WINTUN_LOGGER_LEVEL, message: *const wintu
     //Wintun will always give us a valid UTF16 null termineted string
     let msg = unsafe { U16CStr::from_ptr_str(message) };
     let utf8_msg = msg.to_string_lossy();
+    log_message(level, &utf8_msg);
+}
+
+pub(super) fn log_message(level: wintun_raw::WINTUN_LOGGER_LEVEL, utf8_msg: &str) {
     match level {
         wintun_raw::WINTUN_LOGGER_LEVEL_WINTUN_LOG_INFO => info!("WinTun: {utf8_msg}"),
         wintun_raw::WINTUN_LOGGER_LEVEL_WINTUN_LOG_WARN => warn!("WinTun: {utf8_msg}"),
