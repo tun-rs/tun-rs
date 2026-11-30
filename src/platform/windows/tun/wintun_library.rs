@@ -45,23 +45,25 @@ macro_rules! wintun_api {
         #[allow(non_snake_case)]
         pub(super) struct EmbeddedWintun {
             $($name: unsafe extern "system" fn($($ty),*) -> $ret,)+
-            _module: super::embedded::Module,
         }
 
         #[cfg(all(feature = "wintun-embed", not(docsrs)))]
         impl EmbeddedWintun {
             fn load() -> io::Result<Self> {
                 let mut module = super::embedded::Module::load()?;
-                Ok(Self {
+                let exports = Self {
                     $($name: {
                         let name = std::ffi::CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes())
                             .map_err(io::Error::other)?;
                         // SAFETY: the bundled official DLL implements wintun.h.
-                        // _module retains the library for every copied pointer.
+                        // The module stays loaded for the lifetime of the returned pointers.
                         unsafe { *module.get::<unsafe extern "system" fn($($ty),*) -> $ret>(name)? }
                     },)+
-                    _module: module,
-                })
+                };
+                // Keep this process-wide instance loaded for its exports and PnP callbacks.
+                // Failed lookups above still drop the module on the loading thread.
+                std::mem::forget(module);
+                Ok(exports)
             }
         }
 
@@ -153,10 +155,16 @@ mod tests {
     #[cfg(feature = "wintun-embed")]
     fn embedded_wintun_loads_once_without_an_adapter() {
         let _guard = super::super::embedded::lock_module_tests();
-        let first = WintunApi::load(None).unwrap();
+        let first = std::thread::spawn(|| WintunApi::load(None))
+            .join()
+            .unwrap()
+            .unwrap();
         let second = WintunApi::load(None).unwrap();
         assert!(std::sync::Arc::ptr_eq(&first, &second));
         assert!(matches!(&*first, WintunApi::Embedded(_)));
+        // SAFETY: this export takes no arguments and may return zero without a driver.
+        // Its code must still be callable after the loading thread exits.
+        unsafe { second.WintunGetRunningDriverVersion() };
     }
 
     #[test]

@@ -12,12 +12,6 @@ static WINTUN: &[u8] = include_bytes!("../../../../../vendor/wintun-0.14.1/arm64
 
 pub(super) struct Module(Library);
 
-// SAFETY: symbol resolution requires an exclusive borrow and finishes before
-// publication. Wintun synchronizes its own state, and Arc<WintunApi> outlives
-// all its handles.
-unsafe impl Send for Module {}
-unsafe impl Sync for Module {}
-
 impl Module {
     pub(super) fn load() -> io::Result<Self> {
         // SAFETY: the bundled official DLL matches the target architecture.
