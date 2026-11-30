@@ -3,7 +3,12 @@
 use memory_module::{MemoryFreeLibrary, MemoryGetProcAddress, MemoryLoadLibraryRegistered};
 use std::{ffi::c_void, io, ptr::NonNull};
 
-static WINTUN: &[u8] = include_bytes!("../../../../../vendor/wintun-0.14.1-amd64/wintun.dll");
+#[cfg(target_arch = "x86")]
+static WINTUN: &[u8] = include_bytes!("../../../../../vendor/wintun-0.14.1/x86.dll");
+#[cfg(target_arch = "x86_64")]
+static WINTUN: &[u8] = include_bytes!("../../../../../vendor/wintun-0.14.1/amd64.dll");
+#[cfg(target_arch = "aarch64")]
+static WINTUN: &[u8] = include_bytes!("../../../../../vendor/wintun-0.14.1/arm64.dll");
 
 pub(super) struct Module(NonNull<c_void>);
 

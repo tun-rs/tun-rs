@@ -390,7 +390,7 @@ fn main() -> std::io::Result<()> {
 2. Place `wintun.dll` in the same directory as your executable
 3. Run your application as Administrator
 
-On Windows 10/11 (`x86_64-pc-windows-msvc`), enable `wintun-embed` to bundle
+On Windows x86/x64/ARM64 MSVC, enable `wintun-embed` to bundle
 the official Wintun DLL in your executable. Driver installation still requires
 administrator privileges. To use an external DLL, set `DeviceBuilder::wintun_file`.
 [Embedded backend details](src/platform/windows/tun/embedded/README.md)

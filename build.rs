@@ -11,10 +11,12 @@ fn main() {
         #[cfg(feature = "bindgen")]
         build_wrapper_wintun();
         if cfg!(feature = "wintun-embed")
-            && (std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64")
-                || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc"))
+            && (!matches!(
+                std::env::var("CARGO_CFG_TARGET_ARCH").as_deref(),
+                Ok("x86" | "x86_64" | "aarch64")
+            ) || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc"))
         {
-            panic!("wintun-embed requires x86_64-pc-windows-msvc (the bundled DLL is amd64)");
+            panic!("wintun-embed requires x86, x86_64 or aarch64 Windows MSVC");
         }
     }
 }
