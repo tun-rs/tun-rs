@@ -19,7 +19,7 @@ mod adapter_win7;
 #[cfg(all(feature = "wintun-embed", not(docsrs)))]
 mod embedded;
 mod wintun_library;
-use wintun_library::WintunApi;
+use wintun_library::{WintunApi, WintunLogger};
 mod wintun_log;
 mod wintun_raw;
 
@@ -41,6 +41,7 @@ pub struct TunDevice {
 }
 struct WinTunAdapter {
     win_tun: Arc<WintunApi>,
+    _logger: Option<WintunLogger>,
     handle: wintun_raw::WINTUN_ADAPTER_HANDLE,
     event: OwnedHandle,
     ring_capacity: u32,
@@ -413,9 +414,7 @@ impl TunDevice {
             let event = ffi::create_event()?;
 
             let win_tun = WintunApi::load(wintun_path)?;
-            if wintun_log {
-                win_tun.enable_logger();
-            }
+            let logger = wintun_log.then(|| win_tun.enable_logger());
             let adapter = win_tun.WintunOpenAdapter(name_utf16.as_ptr());
             if adapter.is_null() {
                 Err(io::Error::last_os_error())?
@@ -425,6 +424,7 @@ impl TunDevice {
 
             let win_tun_adapter = WinTunAdapter {
                 win_tun,
+                _logger: logger,
                 handle: adapter,
                 state: State::default(),
                 event,
@@ -476,9 +476,7 @@ impl TunDevice {
             let event = ffi::create_event()?;
 
             let win_tun = WintunApi::load(wintun_path)?;
-            if wintun_log {
-                win_tun.enable_logger();
-            }
+            let logger = wintun_log.then(|| win_tun.enable_logger());
             //SAFETY: guid is a unique integer so transmuting either all zeroes or the user's preferred
             //guid to the wintun_raw guid type is safe and will allow the windows kernel to see our GUID
 
@@ -506,6 +504,7 @@ impl TunDevice {
 
             let win_tun_adapter = WinTunAdapter {
                 win_tun,
+                _logger: logger,
                 handle: adapter,
                 state: State::default(),
                 event,

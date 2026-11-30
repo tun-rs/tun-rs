@@ -446,9 +446,10 @@ impl DeviceBuilderGuard<'_> {
         self.0.device_guid = Some(device_guid);
         self
     }
-    /// Enables or disables Wintun logging.
+    /// Requests Wintun logging for this device, including during initialization.
     ///
-    /// By default, logging is disabled.
+    /// Logging is off by default. Wintun shares its callback across all devices
+    /// using the same DLL while any of them requests logging.
     #[cfg(windows)]
     pub fn wintun_log(&mut self, wintun_log: bool) -> &mut Self {
         self.0.wintun_log = Some(wintun_log);
@@ -1058,9 +1059,10 @@ impl DeviceBuilder {
         self.device_guid = Some(device_guid);
         self
     }
-    /// Enables or disables Wintun logging.
+    /// Requests Wintun logging for this device, including during initialization.
     ///
-    /// By default, logging is disabled.
+    /// Logging is off by default. Wintun shares its callback across all devices
+    /// using the same DLL while any of them requests logging.
     #[cfg(windows)]
     pub fn wintun_log(mut self, wintun_log: bool) -> Self {
         self.wintun_log = Some(wintun_log);
