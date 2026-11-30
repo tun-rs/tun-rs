@@ -26,9 +26,11 @@ macro_rules! wintun_api {
                 let mut module = super::embedded::Module::load()?;
                 Ok(Self {
                     $($name: {
-                        let pointer = module.symbol(concat!(stringify!($name), "\0").as_bytes())?;
+                        let name = std::ffi::CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes())
+                            .map_err(io::Error::other)?;
                         // SAFETY: the bundled official DLL implements wintun.h.
-                        unsafe { std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "system" fn($($ty),*) -> $ret>(pointer) }
+                        // _module retains the library for every copied pointer.
+                        unsafe { *module.get::<unsafe extern "system" fn($($ty),*) -> $ret>(name)? }
                     },)+
                     _module: module,
                 })

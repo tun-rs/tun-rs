@@ -1,7 +1,7 @@
 //! In-memory loading of the unmodified official Wintun DLL. See README.md.
 
-use memory_module::{MemoryFreeLibrary, MemoryGetProcAddress, MemoryLoadLibraryRegistered};
-use std::{ffi::c_void, io, ptr::NonNull};
+use memory_module::{Library, Symbol};
+use std::{ffi::CStr, io};
 
 #[cfg(target_arch = "x86")]
 static WINTUN: &[u8] = include_bytes!("../../../../../vendor/wintun-0.14.1/x86.dll");
@@ -10,7 +10,7 @@ static WINTUN: &[u8] = include_bytes!("../../../../../vendor/wintun-0.14.1/amd64
 #[cfg(target_arch = "aarch64")]
 static WINTUN: &[u8] = include_bytes!("../../../../../vendor/wintun-0.14.1/arm64.dll");
 
-pub(super) struct Module(NonNull<c_void>);
+pub(super) struct Module(Library);
 
 // SAFETY: symbol resolution requires an exclusive borrow and finishes before
 // publication. Wintun synchronizes its own state, and Arc<WintunApi> outlives
@@ -20,40 +20,17 @@ unsafe impl Sync for Module {}
 
 impl Module {
     pub(super) fn load() -> io::Result<Self> {
-        // SAFETY: Module owns the handle and outlives its Wintun consumers.
-        let module = unsafe {
-            MemoryLoadLibraryRegistered(
-                WINTUN.as_ptr().cast(),
-                WINTUN.len(),
-                windows_sys::w!("tun-rs-wintun"),
-            )
-        };
-        NonNull::new(module.cast_mut())
-            .map(Self)
-            .ok_or_else(io::Error::last_os_error)
+        // SAFETY: the bundled official DLL matches the target architecture.
+        // Wintun synchronizes its state, preserves PE metadata, and consumers
+        // retain this module until their handles and callbacks have ended.
+        unsafe { Library::load_registered(WINTUN, "tun-rs-wintun") }.map(Self)
     }
 
-    pub(super) fn symbol(&mut self, name: &[u8]) -> io::Result<*mut c_void> {
-        if name.last() != Some(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unterminated symbol",
-            ));
-        }
-        // SAFETY: the module is live and name is a terminated byte string.
-        let pointer = unsafe { MemoryGetProcAddress(self.0.as_ptr(), name.as_ptr().cast()) };
-        if pointer.is_null() {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(pointer.cast())
-        }
-    }
-}
-
-impl Drop for Module {
-    fn drop(&mut self) {
-        // SAFETY: owning Module is dropped after its last consumer.
-        unsafe { MemoryFreeLibrary(self.0.as_ptr()) };
+    /// # Safety
+    /// T must match the Wintun export. Copied pointers must not outlive Module.
+    pub(super) unsafe fn get<T: Copy>(&mut self, name: &CStr) -> io::Result<Symbol<'_, T>> {
+        // SAFETY: the caller establishes the symbol's type and lifetime.
+        unsafe { self.0.get(name) }
     }
 }
 
@@ -85,8 +62,16 @@ mod tests {
         let system = owner(GetModuleHandleExW as *const () as _).unwrap();
         let mut first = Module::load().unwrap();
         let mut second = Module::load().unwrap();
-        let address = first.symbol(b"WintunCreateAdapter\0").unwrap();
-        let other = second.symbol(b"WintunCreateAdapter\0").unwrap();
+        let address = unsafe {
+            *first
+                .get::<*mut std::ffi::c_void>(c"WintunCreateAdapter")
+                .unwrap()
+        };
+        let other = unsafe {
+            *second
+                .get::<*mut std::ffi::c_void>(c"WintunCreateAdapter")
+                .unwrap()
+        };
         let first_base = owner(address.cast()).unwrap();
         let second_base = owner(other.cast()).unwrap();
         assert_ne!(first_base, native);
