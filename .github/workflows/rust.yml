@@ -83,6 +83,18 @@ jobs:
           cargo build --verbose --examples --tests
           cargo build --verbose --examples --tests --features async_io
           cargo build --verbose --examples --tests --features async_tokio
+      - name: Clippy with embedded Wintun (Windows)
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        run: cargo clippy --all-targets --features wintun-embed -- -D warnings
+      - name: Embedded Wintun library tests (Windows)
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        run: cargo test --lib --features wintun-embed
+      - name: Check embedded Wintun on x86 and ARM64 (Windows)
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        shell: bash
+        run: |
+          rustup target add i686-pc-windows-msvc aarch64-pc-windows-msvc
+          cargo check --all-targets --features wintun-embed --target i686-pc-windows-msvc --target aarch64-pc-windows-msvc
       - name: Documentation tests (Linux)
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
         run: |
