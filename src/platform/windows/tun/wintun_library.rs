@@ -168,7 +168,7 @@ mod tests {
         #[cfg(feature = "wintun-embed")]
         let _guard = super::super::embedded::lock_module_tests();
         let _library = WintunApi::load(None).unwrap();
-        // Count synchronous Wintun messages from this test, excluding worker threads.
+        // Count synchronous Wintun messages on the thread issuing the failed open.
         thread_local! { static MESSAGES: Cell<usize> = const { Cell::new(0) }; }
         env_logger::Builder::new()
             .filter_module(
@@ -205,12 +205,16 @@ mod tests {
         assert!(failed_open_logs(true));
         assert!(failed_open_logs(false));
         let second = TunDevice::open(None, &name, MIN_RING_CAPACITY, false, true).unwrap();
-        drop(first);
-        assert!(
-            failed_open_logs(false),
-            "remaining logging adapter lost its logger"
-        );
-        drop(second);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                drop(first);
+                assert!(
+                    failed_open_logs(false),
+                    "remaining logging adapter lost its logger"
+                );
+                drop(second);
+            });
+        });
         assert!(
             !failed_open_logs(false),
             "quiet adapter kept the logger installed"
