@@ -110,6 +110,7 @@ mod tests {
 
     #[test]
     fn embedded_wintun_loads_once_without_an_adapter() {
+        let _guard = super::super::embedded::lock_module_tests();
         let first = WintunApi::load(None).unwrap();
         let second = WintunApi::load(None).unwrap();
         assert!(Arc::ptr_eq(&first, &second));

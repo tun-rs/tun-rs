@@ -34,6 +34,14 @@ impl Module {
     }
 }
 
+// A concurrent load can reuse an address between unloading a module and probing it.
+#[cfg(test)]
+pub(super) fn lock_module_tests() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::Module;
@@ -58,6 +66,7 @@ mod tests {
 
     #[test]
     fn module_lookup_resolves_wintun_itself_and_unregisters_on_drop() {
+        let _guard = super::lock_module_tests();
         let native = owner(owner as *const () as _).unwrap();
         let system = owner(GetModuleHandleExW as *const () as _).unwrap();
         let mut first = Module::load().unwrap();
