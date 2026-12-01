@@ -97,7 +97,7 @@ ctrlc2 = { version = "3.7", features = ["tokio", "termination"] }
 env_logger = "0.11"
 futures = "0.3"
 pnet_packet = "0.35.0"
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 async-std = { version = "1", features = ["attributes", "unstable"] }
 async-ctrlc = "1.2.0"
 rand = "0.10"
