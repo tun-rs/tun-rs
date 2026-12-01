@@ -18,6 +18,9 @@ unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]
 missing_safety_doc = "deny"
 
+[lints.cargo]
+unused_dependencies = "deny"
+
 [dependencies]
 bytes = { version = "1" }
 
