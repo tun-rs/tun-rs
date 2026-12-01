@@ -20,12 +20,6 @@ missing_safety_doc = "deny"
 
 [dependencies]
 bytes = { version = "1" }
-tokio = { version = "1.53", features = [
-    "net",
-    "macros",
-    "io-util",
-    "rt",
-], optional = true }
 async-io = { version = "2.3", optional = true }
 
 futures-core = { version = "0.3", optional = true }
@@ -36,6 +30,12 @@ nix = { version = "0.32", features = ["ioctl", "net"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", features = ["extra_traits"] }
+tokio = { version = "1.53", features = [
+    "net",
+    "macros",
+    "io-util",
+    "rt",
+], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ipnet = { version = "2", optional = true }
