@@ -31,11 +31,12 @@ async-io = { version = "2.3", optional = true }
 
 futures-core = { version = "0.3", optional = true }
 futures = { version = "0.3", optional = true }
-libc = { version = "0.2", features = ["extra_traits"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "android", target_os="freebsd", target_os="openbsd", target_os = "netbsd"))'.dependencies]
 nix = { version = "0.32", features = ["ioctl", "net"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", features = ["extra_traits"] }
 
 
 [target.'cfg(target_os = "linux")'.dependencies]
