@@ -716,9 +716,9 @@ impl PacketSplitter {
             recv_buffer_size,
         }
     }
-    fn handle(&mut self, dev: &AsyncDevice, input: &mut [u8]) -> io::Result<()> {
+    fn handle(&mut self, _dev: &AsyncDevice, input: &mut [u8]) -> io::Result<()> {
         self.handle_with(input, |hdr, input, bufs, sizes| {
-            dev.handle_virtio_read(hdr, input, bufs, sizes, 0)
+            crate::platform::DeviceImpl::handle_virtio_read(hdr, input, bufs, sizes, 0)
         })
     }
     fn handle_with(

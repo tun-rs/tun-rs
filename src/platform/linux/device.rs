@@ -656,7 +656,7 @@ impl DeviceImpl {
                 )))?
             }
             let hdr = VirtioNetHdr::decode(&original_buffer[..VIRTIO_NET_HDR_LEN])?;
-            self.handle_virtio_read(
+            Self::handle_virtio_read(
                 hdr,
                 &mut original_buffer[VIRTIO_NET_HDR_LEN..len],
                 bufs,
@@ -679,8 +679,8 @@ impl DeviceImpl {
     /// handleVirtioRead splits in into bufs, leaving offset bytes at the front of
     /// each buffer. It mutates sizes to reflect the size of each element of bufs,
     /// and returns the number of packets read.
-    pub(crate) fn handle_virtio_read<B: AsRef<[u8]> + AsMut<[u8]>>(
-        &self,
+    #[doc(hidden)]
+    pub fn handle_virtio_read<B: AsRef<[u8]> + AsMut<[u8]>>(
         mut hdr: VirtioNetHdr,
         input: &mut [u8],
         bufs: &mut [B],
@@ -696,16 +696,17 @@ impl DeviceImpl {
                 "too many packet buffers",
             ));
         }
-        for buf in bufs.iter() {
-            if offset > buf.as_ref().len() {
+        let len = input.len();
+        if hdr.gso_type == VIRTIO_NET_HDR_GSO_NONE {
+            // only the first buffer is written on this path, and gso_split
+            // validates every buffer it writes on the path below, so the
+            // offset check stays off the per-read path over all of `bufs`
+            if bufs.is_empty() || offset > bufs[0].as_ref().len() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "invalid offset",
                 ));
             }
-        }
-        let len = input.len();
-        if hdr.gso_type == VIRTIO_NET_HDR_GSO_NONE {
             if hdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM != 0 {
                 // This means CHECKSUM_PARTIAL in skb context. We are responsible
                 // for computing the checksum starting at hdr.csumStart and placing
