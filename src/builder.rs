@@ -446,15 +446,17 @@ impl DeviceBuilderGuard<'_> {
         self.0.device_guid = Some(device_guid);
         self
     }
-    /// Enables or disables Wintun logging.
+    /// Requests Wintun logging for this device, including during initialization.
     ///
-    /// By default, logging is disabled.
+    /// Logging is off by default. Wintun shares its callback across all devices
+    /// using the same DLL while any of them requests logging.
     #[cfg(windows)]
     pub fn wintun_log(&mut self, wintun_log: bool) -> &mut Self {
         self.0.wintun_log = Some(wintun_log);
         self
     }
     /// Sets the `wintun.dll` file path on Windows.
+    /// An explicit path selects the external DLL even with `wintun-embed` enabled.
     #[cfg(windows)]
     pub fn wintun_file(&mut self, wintun_file: String) -> &mut Self {
         self.0.wintun_file = Some(wintun_file);
@@ -1057,15 +1059,17 @@ impl DeviceBuilder {
         self.device_guid = Some(device_guid);
         self
     }
-    /// Enables or disables Wintun logging.
+    /// Requests Wintun logging for this device, including during initialization.
     ///
-    /// By default, logging is disabled.
+    /// Logging is off by default. Wintun shares its callback across all devices
+    /// using the same DLL while any of them requests logging.
     #[cfg(windows)]
     pub fn wintun_log(mut self, wintun_log: bool) -> Self {
         self.wintun_log = Some(wintun_log);
         self
     }
     /// Sets the `wintun.dll` file path on Windows.
+    /// An explicit path selects the external DLL even with `wintun-embed` enabled.
     #[cfg(windows)]
     pub fn wintun_file(mut self, wintun_file: String) -> Self {
         self.wintun_file = Some(wintun_file);

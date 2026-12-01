@@ -55,7 +55,7 @@ impl DeviceImpl {
             .collect();
         let device = if layer == Layer::L3 {
             let wintun_log = config.wintun_log.unwrap_or(false);
-            let wintun_file = config.wintun_file.as_deref().unwrap_or("wintun.dll");
+            let wintun_file = config.wintun_file.as_deref();
             let ring_capacity = config.ring_capacity.unwrap_or(0x20_0000);
             let delete_driver = config.delete_driver.unwrap_or(false);
             let mut attempts = 0;
