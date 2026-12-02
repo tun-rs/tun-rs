@@ -517,6 +517,35 @@ impl DeviceBuilderGuard<'_> {
         self.0.delete_driver = Some(delete_driver);
         self
     }
+    /// Sets the maximum number of packets the utun driver queues on the device socket on macOS.
+    ///
+    /// The kernel default is 1, which makes [`recv_multiple`](crate::SyncDevice::recv_multiple)
+    /// return a single packet per call. Raise it (e.g. to 64) to let `recvmsg_x` receive
+    /// packets in batches. See [`set_max_pending_packets`](crate::DeviceImpl::set_max_pending_packets).
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # #[cfg(target_os = "macos")]
+    /// # {
+    /// use tun_rs::DeviceBuilder;
+    ///
+    /// let dev = DeviceBuilder::new()
+    ///     .ipv4("10.0.0.1", 24, None)
+    ///     .with(|builder| builder.max_pending_packets(64))
+    ///     .build_sync()?;
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// # Platform
+    ///
+    /// macOS (utun) only.
+    #[cfg(target_os = "macos")]
+    pub fn max_pending_packets(&mut self, max_pending_packets: u32) -> &mut Self {
+        self.0.max_pending_packets = Some(max_pending_packets);
+        self
+    }
     /// Sets the transmit queue length for the network interface on Linux.
     ///
     /// The transmit queue length controls how many packets can be queued for
@@ -914,6 +943,8 @@ pub struct DeviceBuilder {
     packet_information: Option<bool>,
     #[cfg(target_os = "linux")]
     tx_queue_len: Option<u32>,
+    #[cfg(target_os = "macos")]
+    max_pending_packets: Option<u32>,
     /// Enable/Disable TUN offloads.
     /// After enabling, use `recv_multiple`/`send_multiple` for data transmission.
     #[cfg(target_os = "linux")]
@@ -1126,6 +1157,13 @@ impl DeviceBuilder {
     #[cfg(windows)]
     pub fn delete_driver(mut self, delete_driver: bool) -> Self {
         self.delete_driver = Some(delete_driver);
+        self
+    }
+    /// Sets the maximum number of packets the utun driver queues on the device socket on macOS.
+    /// Raise it to let `recv_multiple` receive packets in batches.
+    #[cfg(target_os = "macos")]
+    pub fn max_pending_packets(mut self, max_pending_packets: u32) -> Self {
+        self.max_pending_packets = Some(max_pending_packets);
         self
     }
     /// Sets the transmit queue length on Linux.
@@ -1358,6 +1396,10 @@ impl DeviceBuilder {
         #[cfg(target_os = "linux")]
         if let Some(tx_queue_len) = self.tx_queue_len {
             device.set_tx_queue_len(tx_queue_len)?;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(max_pending_packets) = self.max_pending_packets {
+            device.set_max_pending_packets(max_pending_packets)?;
         }
         #[cfg(any(
             target_os = "linux",
