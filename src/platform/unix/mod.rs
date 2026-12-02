@@ -26,7 +26,7 @@ pub(crate) use self::fd::Fd;
 mod interrupt;
 #[cfg(feature = "interruptible")]
 pub use interrupt::InterruptEvent;
-mod tun;
+pub(crate) mod tun;
 pub(crate) use self::tun::Tun;
 
 #[cfg(any(

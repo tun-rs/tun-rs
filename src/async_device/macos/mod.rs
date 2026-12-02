@@ -1,4 +1,5 @@
 use crate::async_device::unix;
+use crate::platform::macos::batch::SendOnce;
 use crate::{DeviceImpl, SyncDevice};
 #[cfg(feature = "async_framed")]
 use bytes::buf::UninitSlice;
@@ -364,5 +365,102 @@ impl AsyncDevice {
             AsyncModel::Async(dev) => dev.try_send_vectored(bufs),
             AsyncModel::Select(dev) => dev.try_send_vectored(bufs),
         }
+    }
+}
+
+// Batched I/O, mirroring the Linux `send_multiple` / `recv_multiple` API.
+impl AsyncDevice {
+    /// Receives multiple packets in a batch.
+    ///
+    /// On utun devices this uses the private `recvmsg_x` syscall (up to 64 packets per call).
+    /// Packet `i` is written to `bufs[i][offset..]` and its size stored in `sizes[i]`;
+    /// `bufs.len()` must equal `sizes.len()`.
+    ///
+    /// Returns the number of packets received.
+    ///
+    /// See [`DeviceImpl::recv_multiple`] for details.
+    pub async fn recv_multiple<B: AsRef<[u8]> + AsMut<[u8]>>(
+        &self,
+        bufs: &mut [B],
+        sizes: &mut [usize],
+        offset: usize,
+    ) -> io::Result<usize> {
+        crate::platform::macos::batch::check_recv_bufs(bufs, sizes, offset)?;
+        match &self.async_model {
+            AsyncModel::Async(dev) => {
+                dev.read_with(|device| device.tun.recv_multiple_once(bufs, sizes, offset))
+                    .await
+            }
+            AsyncModel::Select(dev) => loop {
+                match dev.tun.recv_multiple_once(bufs, sizes, offset) {
+                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    rs => return rs,
+                }
+                dev.readable().await?;
+            },
+        }
+    }
+    /// Sends multiple packets in a batch.
+    ///
+    /// On utun devices this uses the private `sendmsg_x` syscall (up to 64 packets per call).
+    /// The packet data of `bufs[i]` is `bufs[i][offset..]`.
+    ///
+    /// Returns the total number of bytes sent. As on Linux, an error does not stop the
+    /// remaining packets from being sent; the last error is returned.
+    ///
+    /// See [`DeviceImpl::send_multiple`] for details.
+    pub async fn send_multiple<B: AsRef<[u8]>>(
+        &self,
+        bufs: &[B],
+        offset: usize,
+    ) -> io::Result<usize> {
+        let device = self.async_model.as_device();
+        device.check_send_multiple(bufs, offset)?;
+        let mut idx = 0;
+        let mut total = 0;
+        let mut err = Ok(());
+        while idx < bufs.len() {
+            let rest = &bufs[idx..];
+            let rs = match &self.async_model {
+                AsyncModel::Async(dev) => {
+                    dev.write_with(|device| send_once_io(device, rest, offset))
+                        .await
+                }
+                AsyncModel::Select(dev) => loop {
+                    match send_once_io(dev, rest, offset) {
+                        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        rs => break rs,
+                    }
+                    dev.writable().await?;
+                },
+            };
+            match rs {
+                Ok(Ok(sent)) => {
+                    idx += sent.packets;
+                    total += sent.bytes;
+                }
+                Ok(Err((consumed, e))) => {
+                    idx += consumed.max(1);
+                    err = Err(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        err?;
+        Ok(total)
+    }
+}
+
+/// Performs one batched send, surfacing `WouldBlock` as the outer error so that the
+/// readiness helpers retry, and any other error as the inner error.
+fn send_once_io<B: AsRef<[u8]>>(
+    device: &DeviceImpl,
+    bufs: &[B],
+    offset: usize,
+) -> io::Result<Result<SendOnce, (usize, io::Error)>> {
+    match device.tun.send_multiple_once(bufs, offset) {
+        Err((_, e)) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
+        Err((_, e)) if e.raw_os_error() == Some(libc::EBADF) => Err(e),
+        rs => Ok(rs),
     }
 }
