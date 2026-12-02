@@ -9,6 +9,8 @@
 [![Apache-2.0](https://img.shields.io/github/license/tun-rs/tun-rs?style=flat)](https://github.com/tun-rs/tun-rs/blob/master/LICENSE)
 [![Downloads](https://img.shields.io/crates/d/tun-rs.svg)](https://crates.io/crates/tun-rs)
 
+**English** | [简体中文](README.zh-CN.md)
+
 [Features](#-key-features) • [Platforms](#-supported-platforms) • [Installation](#-installation) • [Quick start](#-quick-start) • [Examples](#-examples) • [Documentation](#-documentation)
 
 </div>
