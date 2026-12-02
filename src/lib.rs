@@ -9,7 +9,8 @@ features like offload (TSO/GSO) on Linux and multi-queue support.
 
 ## Features
 
-- **Multi-platform Support**: Windows, Linux, macOS, FreeBSD, OpenBSD, NetBSD, Android, iOS, tvOS, and OpenHarmony
+- **Multi-platform Support**: Windows, Linux, macOS, FreeBSD, OpenBSD, NetBSD,
+  illumos, Android, iOS, tvOS, and OpenHarmony
 - **TUN and TAP Modes**: Support for both Layer 3 (TUN) and Layer 2 (TAP) interfaces
 - **Multiple IP Addresses**: Configure multiple IPv4 and IPv6 addresses on a single interface
 - **Async Runtime Integration**: Optional integration with Tokio or async-io/async-std
@@ -17,16 +18,18 @@ features like offload (TSO/GSO) on Linux and multi-queue support.
   - Offload support (TSO/GSO) for improved performance
   - Multi-queue support for parallel packet processing
   - Generic Receive Offload (GRO) for packet coalescing
-- **Platform Consistency**: Uniform packet format across platforms (optional packet information header)
+- **Packet I/O**: TUN carries IP packets and TAP carries Ethernet frames. Packet
+  information is optional on supported platforms.
 - **Mobile Support**: Direct file descriptor support for iOS (PacketTunnelProvider) and Android (VpnService)
+- **Interruptible I/O**: Cancellation events and receive timeouts for synchronous I/O
 
 ## Device Types
 
-The library provides three main device types:
+The library provides owned and borrowed device types:
 
 1. **`SyncDevice`**: Synchronous I/O operations, suitable for single-threaded or blocking code
-2. **`AsyncDevice`**: Asynchronous I/O operations, requires the `async` feature flag
-3. **`BorrowedDevice`**: Borrowed file descriptor variants that don't take ownership
+2. **`AsyncDevice`**: Asynchronous I/O using either `async_tokio` or `async_io`
+3. **`BorrowedSyncDevice` / `BorrowedAsyncDevice`**: Unix variants that do not take ownership of the descriptor
 
 ## Quick Start
 
@@ -62,7 +65,8 @@ tun-rs = { version = "2", features = ["async"] }
 
 Then use async I/O:
 
-```no_run, ignore
+```no_run
+# #[cfg(feature = "async_tokio")]
 use tun_rs::DeviceBuilder;
 # #[cfg(feature = "async_tokio")]
 # #[tokio::main]
@@ -77,20 +81,25 @@ loop {
     println!("Received: {:?}", &buf[..len]);
 }
 # }
+# #[cfg(not(feature = "async_tokio"))]
+# fn main() {}
 ```
 
 ### Mobile Platforms (iOS/Android)
 
-For iOS and Android, use the file descriptor from the system VPN APIs:
+For iOS and Android, use a configured file descriptor from the system VPN APIs.
+Borrow it if the platform retains ownership; use `from_fd` only when ownership is
+transferred (for example, Android's `detachFd()`). On Linux, adopted or borrowed
+descriptors must use `IFF_NO_PI` and must not use `IFF_VNET_HDR`.
 
 ```no_run
 #[cfg(unix)]
 {
-    use tun_rs::SyncDevice;
-    // On iOS: from PacketTunnelProvider.packetFlow
-    // On Android: from VpnService.Builder.establish()
+    use tun_rs::BorrowedSyncDevice;
+    // Obtain a configured descriptor from the platform VPN API.
     let fd = 7799; // Example value only - obtain from platform VPN APIs
-    let dev = unsafe { SyncDevice::from_fd(fd).unwrap() };
+    // SAFETY: the owner keeps the descriptor open while dev is in use.
+    let dev = unsafe { BorrowedSyncDevice::borrow_raw(fd).unwrap() };
 
     let mut buf = [0; 65535];
     loop {
@@ -104,7 +113,9 @@ For iOS and Android, use the file descriptor from the system VPN APIs:
 
 ### Multiple IP Addresses
 
-You can add multiple IPv4 and IPv6 addresses to an interface:
+You can add multiple IPv4 and IPv6 addresses to an interface.
+The default `address-management` feature is required for `add_address_v4`
+on Linux and Windows, and for Linux address enumeration and removal.
 
 ```no_run
 # use tun_rs::DeviceBuilder;
@@ -124,12 +135,13 @@ dev.add_address_v6("CDCD:910A:2222:5498:8475:1111:3900:2021", 64).unwrap();
 
 ### Linux Offload (TSO/GSO)
 
-On Linux, enable offload for improved throughput:
+On Linux, enable offload on a TUN (`Layer::L3`) device for improved throughput.
+TAP (`Layer::L2`) offload is not supported:
 
 ```no_run
 #[cfg(target_os = "linux")]
 {
-    use tun_rs::{DeviceBuilder, GROTable, IDEAL_BATCH_SIZE, VIRTIO_NET_HDR_LEN};
+    use tun_rs::{DeviceBuilder, IDEAL_BATCH_SIZE, VIRTIO_NET_HDR_LEN};
 
     let dev = DeviceBuilder::new()
         .offload(true)  // Enable TSO/GSO
@@ -149,17 +161,27 @@ On Linux, enable offload for improved throughput:
 }
 ```
 
+With offload enabled, use `recv_multiple` and `send_multiple` rather than
+ordinary packet I/O. Sending requires a reusable `GROTable` and at least
+`VIRTIO_NET_HDR_LEN` bytes of headroom in each buffer. UDP offload depends on
+kernel support; `udp_gso()` reports whether it is enabled. Linux does not allow
+`packet_information(true)` together with offload.
+
 ## Platform-Specific Notes
 
 ### Windows
 - TUN mode requires the [Wintun driver](https://wintun.net/)
+- `wintun-embed` embeds the DLL for x86, x86_64, and aarch64 MSVC targets;
+  an explicit `wintun_file` selects an external DLL
 - TAP mode requires [tap-windows](https://build.openvpn.net/downloads/releases/)
 - Administrator privileges required
+- DNS servers can be configured with `set_dns_servers` and `clear_dns_servers`
 
 ### Linux
 - Requires the `tun` kernel module (`modprobe tun`)
-- Root privileges required for creating interfaces
-- Supports advanced features: offload, multi-queue
+- Creating interfaces requires appropriate privileges, such as `CAP_NET_ADMIN`
+- Supports offload, multi-queue, persistent devices and optional qdisc backpressure
+  (`backpressure(true)` requires Linux 7.3 or later)
 
 ### macOS
 - TUN interfaces are named `utunN`
@@ -171,14 +193,28 @@ On Linux, enable offload for improved throughput:
 - Platform-specific syscall interfaces
 - On FreeBSD 12.0 and earlier, live interface rename tracking falls back to the last known name because `TUNGIFNAME` is unavailable
 
+### illumos and mobile platforms
+- illumos supports TUN creation with `DeviceBuilder`; names use `tunN`.
+- Android, iOS, tvOS and OpenHarmony use externally supplied descriptors.
+- On Apple platforms, `utun_fd` enables `apple::utun_fd()` for bounded descriptor
+  discovery; it does not transfer ownership.
+
 ## Feature Flags
 
+- **`address-management`** (default): Address-management APIs on Linux and
+  `add_address_v4` on Windows
 - **`async`** (alias for `async_tokio`): Enable async support with Tokio runtime
 - **`async_tokio`**: Use Tokio for async I/O operations
 - **`async_io`**: Use async-io for async operations (async-std, smol, etc.)
-- **`async_framed`**: Enable framed I/O with futures
+- **`async_std`** (alias for `async_io`): Use the async-io backend
+- **`async_framed`**: Enable framed I/O with futures and an async backend
 - **`interruptible`**: Enable interruptible I/O operations
+- **`wintun-embed`**: Embed Wintun on supported Windows MSVC targets
+- **`utun_fd`**: Enable Apple utun descriptor discovery
+- **`bindgen`**: Generate Windows Wintun bindings at build time
 - **`experimental`**: Enable experimental features (unstable)
+
+Choose exactly one async backend; enabling both is a compile error.
 
 ## Safety
 
@@ -187,7 +223,7 @@ This library uses `unsafe` code in several places:
 - FFI calls to platform-specific APIs (Windows, BSD)
 - Direct memory access for performance-critical operations
 
-All unsafe code is carefully audited and documented with safety invariants.
+Follow the safety and ownership requirements documented for each unsafe API.
 
 ## Performance Considerations
 
@@ -243,8 +279,9 @@ mod platform;
 /// On certain Unix-like platforms (macOS, iOS), TUN interfaces may include a 4-byte
 /// protocol information header before each packet. This constant represents that header length.
 ///
-/// When `packet_information` is enabled in [`DeviceBuilder`], packets will include this header.
-/// The header typically contains the protocol family (e.g., AF_INET for IPv4, AF_INET6 for IPv6).
+/// When packet information is enabled through `DeviceBuilder` on a supported platform,
+/// packets include a platform-specific header. Its contents differ across platforms:
+/// for example, Apple utun uses the address family while Linux uses a TUN PI header.
 ///
 /// # Example
 ///

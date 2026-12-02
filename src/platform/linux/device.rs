@@ -95,6 +95,21 @@ pub struct DeviceImpl {
 impl DeviceImpl {
     /// Create a new `Device` for the given `Configuration`.
     pub(crate) fn new(config: DeviceConfig) -> std::io::Result<Self> {
+        let offload = config.offload.unwrap_or(false);
+        let packet_information = config.packet_information.unwrap_or(false);
+        if offload && config.layer.unwrap_or(Layer::L3) == Layer::L2 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Linux offload is only supported for TUN (Layer::L3), not TAP (Layer::L2)",
+            ));
+        }
+        if packet_information && offload {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Linux packet_information and offload cannot be enabled together",
+            ));
+        }
+
         let dev_name = match config.dev_name.as_ref() {
             Some(tun_name) => {
                 let tun_name = CString::new(tun_name.clone())?;
@@ -144,15 +159,7 @@ impl DeviceImpl {
             let iff_no_pi = ifreq_flag(IFF_NO_PI)?;
             let iff_vnet_hdr = ifreq_flag(libc::IFF_VNET_HDR)?;
             let iff_multi_queue = ifreq_flag(IFF_MULTI_QUEUE)?;
-            let packet_information = config.packet_information.unwrap_or(false);
-            let offload = config.offload.unwrap_or(false);
             let backpressure = config.backpressure.unwrap_or(false);
-            if packet_information && offload {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Linux packet_information and offload cannot be enabled together",
-                ));
-            }
             req.ifr_ifru.ifru_flags = device_type
                 | if packet_information { 0 } else { iff_no_pi }
                 | if multi_queue { iff_multi_queue } else { 0 }
@@ -446,7 +453,8 @@ impl DeviceImpl {
     ///
     /// # Returns
     ///
-    /// Returns the total number of bytes successfully sent, or an I/O error.
+    /// Returns the total bytes written to the device, including virtio headers
+    /// when offload is enabled, or an I/O error.
     ///
     /// # Example
     ///
@@ -569,7 +577,8 @@ impl DeviceImpl {
     /// * `bufs` - A mutable slice of buffers to store the segmented packets. Each buffer will
     ///   receive one MTU-sized packet after GSO splitting.
     /// * `sizes` - A mutable slice to store the actual size of each packet in `bufs`.
-    ///   Must have the same length as `bufs`.
+    ///   Must have the same nonzero length as `bufs`. Only the first returned
+    ///   number of entries contain results.
     /// * `offset` - The byte offset within each output buffer where packet data should be written.
     ///   This allows for pre-allocated header space.
     ///
@@ -1138,10 +1147,8 @@ impl DeviceImpl {
     }
     /// Removes an IP address from the interface.
     ///
-    /// For IPv4 addresses, it iterates over the current addresses and if a match is found,
-    /// resets the address to `0.0.0.0` (unspecified).
-    /// For IPv6 addresses, it retrieves the interface addresses by name and removes the matching address,
-    /// taking into account its prefix length.
+    /// Finds matching configured addresses and removes them, including their
+    /// prefix lengths. Requires the `address-management` feature.
     ///
     /// # Example
     ///

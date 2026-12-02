@@ -19,6 +19,7 @@ in a compile error.
 - `async` (alias for `async_tokio`) - Use Tokio runtime
 - `async_tokio` - Use Tokio runtime explicitly
 - `async_io` - Use async-io runtime (for async-std, smol, and similar runtimes)
+- `async_std` - Alias for `async_io`
 - `async_framed` - Enable framed I/O support with futures (requires one of the above)
 
 ## Usage with Tokio
@@ -49,8 +50,7 @@ async fn main() -> std::io::Result<()> {
         let len = dev.recv(&mut buf).await?;
         println!("Received {} bytes", len);
 
-        // Echo the packet back
-        dev.send(&buf[..len]).await?;
+        // Process the outgoing IP packet here.
     }
 }
 # }
@@ -99,6 +99,9 @@ Takes ownership of the underlying file descriptor and closes it when dropped.
 
 A borrowed variant that does not take ownership of the file descriptor.
 Useful when the file descriptor is managed externally (e.g., on mobile platforms).
+Async setup can change the descriptor's nonblocking state, even when borrowed.
+On Linux, adopted or borrowed descriptors must use `IFF_NO_PI` framing without
+`IFF_VNET_HDR`.
 
 ```no_run
 # #[cfg(unix)]
@@ -135,7 +138,7 @@ async fn use_borrowed_fd(fd: std::os::fd::RawFd) -> std::io::Result<()> {
   - Wait until the device is readable
 
 - `writable(&self) -> impl Future<Output = io::Result<()>>`
-  - Wait until the device is writable
+  - Wait until the device is writable (Unix)
 
 These are useful for implementing custom I/O logic or integrating with other async primitives.
 
@@ -147,6 +150,7 @@ Async I/O is supported on:
 - Windows
 - FreeBSD, OpenBSD, NetBSD
 - Android, iOS (via borrowed file descriptors)
+- tvOS, OpenHarmony and illumos
 
 ## Performance Considerations
 
@@ -273,6 +277,10 @@ impl BorrowedAsyncDevice<'_> {
     /// - `fd` remains open for the lifetime of the returned `BorrowedAsyncDevice`
     /// - No other code attempts to close `fd` while the device is in use
     /// - The file descriptor is not used in conflicting ways (e.g., both blocking and non-blocking)
+    /// - On Linux, it uses `IFF_NO_PI` and does not use `IFF_VNET_HDR`
+    ///
+    /// Async setup can change the descriptor's nonblocking state even though
+    /// the descriptor remains owned by the caller.
     ///
     /// Violating these requirements may result in:
     /// - I/O errors

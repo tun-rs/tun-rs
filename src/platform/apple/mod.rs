@@ -2,7 +2,7 @@
 #[allow(dead_code)]
 /// Finds and returns the utun file descriptor for the current process.
 ///
-/// This function searches through file descriptors 0-1024 to locate the utun
+/// This function searches file descriptors 0 through 1023 to locate a utun
 /// socket associated with the current process. It is specifically designed for
 /// use with Apple's NEPacketTunnelProvider on macOS, iOS, tvOS, and related platforms.
 ///
@@ -14,8 +14,13 @@
 ///
 /// # Returns
 ///
-/// - `Some(fd)` - The file descriptor of the utun socket if found
+/// - `Some(fd)` - The first matching utun socket descriptor, still owned by its caller
 /// - `None` - If no utun file descriptor is found in the searched range
+///
+/// This search is not a public NetworkExtension descriptor API. It does not
+/// guarantee that the matching descriptor belongs to a particular tunnel when
+/// multiple utun sockets exist. Keep the owner alive while borrowing the fd;
+/// do not transfer it to `from_fd` unless ownership was actually transferred.
 ///
 /// # Feature
 ///

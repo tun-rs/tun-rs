@@ -90,9 +90,13 @@ impl AsyncDevice {
         AsyncDevice::new_dev(device.0)
     }
 
+    /// Constructs an async device from an owned TUN descriptor.
+    ///
+    /// Ownership transfers on call, including if setup fails. Async setup may
+    /// change the descriptor's nonblocking state.
+    ///
     /// # Safety
-    /// This method is safe if the provided fd is valid
-    /// Construct a AsyncDevice from an existing file descriptor
+    /// The fd must be an owned, valid, open TUN descriptor.
     pub unsafe fn from_fd(fd: RawFd) -> io::Result<AsyncDevice> {
         // SAFETY: from_fd forwards its documented ownership and descriptor-validity contract.
         AsyncDevice::new_dev(unsafe { DeviceImpl::from_fd(fd)? })

@@ -659,6 +659,20 @@ fn linux_rejects_packet_information_with_vnet_offload() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
 
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[test]
+fn linux_rejects_tap_with_offload_before_opening_device() {
+    let error = DeviceBuilder::new()
+        .layer(tun_rs::Layer::L2)
+        .offload(true)
+        .build_sync()
+        .err()
+        .expect("TAP offload must be rejected");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("TUN (Layer::L3)"));
+    assert!(error.to_string().contains("TAP (Layer::L2)"));
+}
+
 /// Regression test for the device-wide TUN_F_* offload mask not being
 /// cleared on attach with `offload=false`.
 ///

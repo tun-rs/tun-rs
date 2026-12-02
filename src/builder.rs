@@ -130,14 +130,18 @@ let dev = DeviceBuilder::new()
 ```
 
 Additional addresses can be added after creation using [`crate::SyncDevice::add_address_v4`]
-and [`crate::SyncDevice::add_address_v6`] methods.
+and [`crate::SyncDevice::add_address_v6`] methods where available. On Linux and
+Windows, `add_address_v4` requires the default `address-management` feature.
+On Linux, this feature also controls address enumeration and removal; initial
+builder address configuration remains available without it.
 
 ## Configuration Precedence
 
 - Most settings have sensible defaults
 - Unspecified values use platform defaults
-- Some settings are mandatory (e.g., at least one IP address for routing)
-- Platform-specific settings are ignored on other platforms
+- An address is not required to create a device, but may be needed for routing
+- Platform-specific methods are available only on their supported targets;
+  use conditional compilation inside `with()` for portable builder chains
 
 ## Error Handling
 
@@ -169,7 +173,7 @@ use crate::platform::{DeviceImpl, SyncDevice};
 /// - Applications requiring MAC-level control
 /// - Creating virtual switches
 ///
-/// TAP mode requires setting a MAC address and can work with protocols like ARP.
+/// TAP mode can work with protocols like ARP; a MAC address can optionally be configured.
 ///
 /// **Platform availability**: Windows, Linux, FreeBSD, macOS, OpenBSD, NetBSD
 ///
@@ -550,12 +554,16 @@ impl DeviceBuilderGuard<'_> {
     }
     /// Enables Generic Segmentation Offload (GSO) and Generic Receive Offload (GRO) on Linux.
     ///
-    /// When enabled, the TUN device can handle larger packets, allowing the kernel to perform
-    /// segmentation and coalescing for improved network throughput. This is particularly beneficial
+    /// When enabled, the TUN device can exchange larger packets using virtio headers;
+    /// the batch APIs perform segmentation and coalescing. This is particularly beneficial
     /// for high-bandwidth TCP and UDP traffic.
     ///
-    /// After enabling offload, you should use [`recv_multiple`](crate::SyncDevice::recv_multiple)
-    /// and [`send_multiple`](crate::SyncDevice::send_multiple) for optimal performance.
+    /// Use [`recv_multiple`](crate::SyncDevice::recv_multiple) and
+    /// [`send_multiple`](crate::SyncDevice::send_multiple) to handle that framing.
+    /// UDP offload is enabled only when the kernel supports it. Offload is
+    /// supported only for TUN ([`Layer::L3`]); enabling it for TAP
+    /// ([`Layer::L2`]) or together with packet information returns
+    /// [`io::ErrorKind::InvalidInput`] when building the device.
     ///
     /// # Arguments
     ///
@@ -586,10 +594,6 @@ impl DeviceBuilderGuard<'_> {
     /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    ///
-    /// # Performance
-    ///
-    /// Enabling offload can provide 2-10x throughput improvement for TCP traffic.
     ///
     /// # Platform
     ///
@@ -697,15 +701,15 @@ impl DeviceBuilderGuard<'_> {
         self.0.packet_information = Some(packet_information);
         self
     }
-    /// Creates a pair of `feth` devices for TAP mode on macOS.
+    /// Sets the I/O-side `feth` name for TAP mode on macOS.
     ///
     /// On macOS, TAP mode (Layer 2) is implemented using a pair of fake Ethernet (`feth`)
-    /// devices. One device is used for I/O operations, and the other (specified by `peer_feth`)
-    /// is the peer interface. Both devices must be configured and brought up for proper operation.
+    /// devices. The device specified by `peer_feth` is used for I/O; the other is
+    /// the interface configured by the builder.
     ///
     /// # Arguments
     ///
-    /// * `peer_feth` - The name of the peer interface (e.g., "feth1")
+    /// * `peer_feth` - The name of the I/O-side interface (e.g., "feth1")
     ///
     /// # Example
     ///
@@ -1130,8 +1134,13 @@ impl DeviceBuilder {
         self.tx_queue_len = Some(tx_queue_len);
         self
     }
-    /// Enables TUN offloads on Linux.
-    /// After enabling, use `recv_multiple`/`send_multiple` for data transmission.
+    /// Enables TUN ([`Layer::L3`]) offload on Linux (disabled by default).
+    ///
+    /// Use `recv_multiple`/`send_multiple` to handle virtio framing. TCP
+    /// offload must be supported by the kernel; UDP offload is optional and
+    /// can be checked with `udp_gso()`. Enabling offload for TAP ([`Layer::L2`])
+    /// or combining it with `packet_information(true)` returns
+    /// [`io::ErrorKind::InvalidInput`] when building the device.
     #[cfg(target_os = "linux")]
     pub fn offload(mut self, offload: bool) -> Self {
         self.offload = Some(offload);
@@ -1144,7 +1153,9 @@ impl DeviceBuilder {
         self
     }
     /// Enables qdisc backpressure on Linux via `IFF_BACKPRESSURE` (Linux 7.3+).
-    /// This can reduce throughput with many parallel senders.
+    ///
+    /// Older kernels ignore the flag. Backpressure can reduce throughput with
+    /// many parallel senders; it is disabled by default.
     #[cfg(target_os = "linux")]
     pub fn backpressure(mut self, backpressure: bool) -> Self {
         self.backpressure = Some(backpressure);
@@ -1177,7 +1188,7 @@ impl DeviceBuilder {
         self.peer_feth = Some(peer_feth.into());
         self
     }
-    /// If true (default), the program will automatically add or remove routes on macOS or FreeBSD to provide consistent routing behavior across all platforms.
+    /// If true (default), automatically adds or removes routes on macOS and BSD.
     /// If false, the program will not modify or manage routes in any way, allowing the system to handle all routing natively.
     /// Set this to be false to obtain the platform's default routing behavior.
     #[cfg(any(
