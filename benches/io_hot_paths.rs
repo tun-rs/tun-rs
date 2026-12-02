@@ -22,8 +22,8 @@ mod linux_offload {
     use super::*;
     use criterion::BatchSize;
     use tun_rs::{
-        checksum, checksum_no_fold, gso_split, GROTable, VirtioNetHdr, VIRTIO_NET_HDR_GSO_TCPV4,
-        VIRTIO_NET_HDR_LEN,
+        checksum, checksum_no_fold, gso_split, DeviceImpl, GROTable, VirtioNetHdr,
+        VIRTIO_NET_HDR_GSO_TCPV4, VIRTIO_NET_HDR_LEN,
     };
 
     const IPH_LEN: usize = 20;
@@ -95,6 +95,34 @@ mod linux_offload {
         buf
     }
 
+    fn bench_virtio_read_case(
+        c: &mut Criterion,
+        name: &str,
+        input: Vec<u8>,
+        hdr: VirtioNetHdr,
+        output_buffers: usize,
+    ) {
+        let mut out = vec![vec![0u8; VIRTIO_NET_HDR_LEN + 1600]; output_buffers];
+        let mut sizes = vec![0usize; output_buffers];
+        c.bench_function(name, |b| {
+            b.iter_batched(
+                || input.clone(),
+                |mut input| {
+                    let packets = DeviceImpl::handle_virtio_read(
+                        black_box(hdr),
+                        black_box(&mut input),
+                        black_box(&mut out),
+                        black_box(&mut sizes),
+                        black_box(VIRTIO_NET_HDR_LEN),
+                    )
+                    .unwrap();
+                    black_box(packets);
+                },
+                BatchSize::SmallInput,
+            )
+        });
+    }
+
     fn bench_gro_case(c: &mut Criterion, name: &str, templates: &[Vec<u8>]) {
         c.bench_function(name, |b| {
             b.iter_batched(
@@ -159,6 +187,20 @@ mod linux_offload {
                 BatchSize::SmallInput,
             )
         });
+        bench_virtio_read_case(
+            c,
+            "linux_handle_virtio_read_nongso_1366bufs",
+            vec![0x5a; 1500],
+            VirtioNetHdr::default(),
+            1366,
+        );
+        bench_virtio_read_case(
+            c,
+            "linux_handle_virtio_read_tcpv4_gso_8k_1366bufs",
+            gso_input,
+            gso_hdr,
+            1366,
+        );
 
         let gro_one_flow = (0u32..32)
             .map(|idx| make_gro_buffer(1 + idx * 512, 512))

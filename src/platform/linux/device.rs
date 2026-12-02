@@ -656,7 +656,7 @@ impl DeviceImpl {
                 )))?
             }
             let hdr = VirtioNetHdr::decode(&original_buffer[..VIRTIO_NET_HDR_LEN])?;
-            self.handle_virtio_read(
+            Self::handle_virtio_read(
                 hdr,
                 &mut original_buffer[VIRTIO_NET_HDR_LEN..len],
                 bufs,
@@ -679,8 +679,8 @@ impl DeviceImpl {
     /// handleVirtioRead splits in into bufs, leaving offset bytes at the front of
     /// each buffer. It mutates sizes to reflect the size of each element of bufs,
     /// and returns the number of packets read.
-    pub(crate) fn handle_virtio_read<B: AsRef<[u8]> + AsMut<[u8]>>(
-        &self,
+    #[doc(hidden)]
+    pub fn handle_virtio_read<B: AsRef<[u8]> + AsMut<[u8]>>(
         mut hdr: VirtioNetHdr,
         input: &mut [u8],
         bufs: &mut [B],
@@ -696,16 +696,17 @@ impl DeviceImpl {
                 "too many packet buffers",
             ));
         }
-        for buf in bufs.iter() {
-            if offset > buf.as_ref().len() {
+        let len = input.len();
+        if hdr.gso_type == VIRTIO_NET_HDR_GSO_NONE {
+            // only the first buffer is written on this path, and gso_split
+            // validates every buffer it writes on the path below, so the
+            // offset check stays off the per-read path over all of `bufs`
+            if bufs.is_empty() || offset > bufs[0].as_ref().len() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "invalid offset",
                 ));
             }
-        }
-        let len = input.len();
-        if hdr.gso_type == VIRTIO_NET_HDR_GSO_NONE {
             if hdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM != 0 {
                 // This means CHECKSUM_PARTIAL in skb context. We are responsible
                 // for computing the checksum starting at hdr.csumStart and placing
@@ -1470,5 +1471,113 @@ mod raw_fd_contract_tests {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput
         ));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod virtio_read_tests {
+    use super::{DeviceImpl, VirtioNetHdr};
+    use crate::platform::linux::offload::VIRTIO_NET_HDR_GSO_TCPV4;
+    use std::io;
+
+    const OFFSET: usize = 4;
+
+    fn gso_packet() -> (Vec<u8>, VirtioNetHdr) {
+        const HEADER_LEN: usize = 40;
+        let mut input = vec![0u8; HEADER_LEN + 8];
+        input[0] = 0x45;
+        let total_len = u16::try_from(input.len()).unwrap();
+        input[2..4].copy_from_slice(&total_len.to_be_bytes());
+        input[9] = libc::IPPROTO_TCP as u8;
+        input[32] = 5 << 4;
+        let hdr = VirtioNetHdr {
+            gso_type: VIRTIO_NET_HDR_GSO_TCPV4,
+            hdr_len: HEADER_LEN as u16,
+            gso_size: 8,
+            csum_start: 20,
+            csum_offset: 16,
+            ..Default::default()
+        };
+        (input, hdr)
+    }
+
+    #[test]
+    fn nongso_ignores_short_unused_buffer() -> io::Result<()> {
+        let mut input = [0x5a; 8];
+        let mut bufs = vec![vec![0u8; OFFSET + input.len()], vec![0u8; OFFSET - 1]];
+        let mut sizes = vec![0usize; bufs.len()];
+
+        let packets = DeviceImpl::handle_virtio_read(
+            VirtioNetHdr::default(),
+            &mut input,
+            &mut bufs,
+            &mut sizes,
+            OFFSET,
+        )?;
+
+        assert_eq!(packets, 1);
+        assert_eq!(sizes, [input.len(), 0]);
+        assert_eq!(&bufs[0][OFFSET..], input);
+        Ok(())
+    }
+
+    #[test]
+    fn gso_ignores_short_unused_buffer() -> io::Result<()> {
+        let (mut input, hdr) = gso_packet();
+        let mut bufs = vec![vec![0u8; OFFSET + input.len()], vec![0u8; OFFSET - 1]];
+        let mut sizes = vec![0usize; bufs.len()];
+
+        let packets =
+            DeviceImpl::handle_virtio_read(hdr, &mut input, &mut bufs, &mut sizes, OFFSET)?;
+
+        assert_eq!(packets, 1);
+        assert_eq!(sizes[0], input.len());
+        assert_eq!(sizes[1], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn nongso_rejects_empty_output_list() {
+        let mut input = [0x5a; 8];
+        let mut bufs: [Vec<u8>; 0] = [];
+        let mut sizes: [usize; 0] = [];
+
+        let err = DeviceImpl::handle_virtio_read(
+            VirtioNetHdr::default(),
+            &mut input,
+            &mut bufs,
+            &mut sizes,
+            OFFSET,
+        )
+        .expect_err("empty output list unexpectedly accepted");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn nongso_rejects_invalid_offset_in_used_buffer() {
+        let mut input = [0x5a; 8];
+        let mut bufs = vec![vec![0u8; OFFSET - 1]];
+        let mut sizes = vec![0usize; bufs.len()];
+
+        let err = DeviceImpl::handle_virtio_read(
+            VirtioNetHdr::default(),
+            &mut input,
+            &mut bufs,
+            &mut sizes,
+            OFFSET,
+        )
+        .expect_err("invalid offset unexpectedly accepted");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn gso_rejects_invalid_offset_in_used_buffer() {
+        let (mut input, hdr) = gso_packet();
+        let mut bufs = vec![vec![0u8; OFFSET - 1]];
+        let mut sizes = vec![0usize; bufs.len()];
+
+        let err = DeviceImpl::handle_virtio_read(hdr, &mut input, &mut bufs, &mut sizes, OFFSET)
+            .expect_err("invalid offset unexpectedly accepted");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }
