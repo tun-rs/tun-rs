@@ -113,7 +113,9 @@ impl SyncDevice {
     /// - The file descriptor (`fd`) must be an owned file descriptor.
     /// - It must be valid and open.
     /// - The file descriptor must refer to a TUN/TAP device.
-    /// - After calling this function, the `SyncDevice` takes ownership of the fd and will close it when dropped.
+    /// - Ownership is transferred on call, including if setup fails. The device
+    ///   closes the descriptor when dropped.
+    /// - On Linux, it must use `IFF_NO_PI` framing and must not use `IFF_VNET_HDR`.
     ///
     /// This function is only available on Unix platforms.
     ///
@@ -127,9 +129,8 @@ impl SyncDevice {
     /// use std::os::fd::RawFd;
     /// use tun_rs::SyncDevice;
     ///
-    /// // On iOS, obtain fd from PacketTunnelProvider.packetFlow
-    /// // let fd: RawFd = packet_flow.value(forKeyPath: "socket.fileDescriptor") as! Int32
-    /// let fd: RawFd = 10; // Example value - obtain from platform VPN APIs
+    /// // Obtain an owned descriptor, for example by duplicating a provider-owned fd.
+    /// let fd: RawFd = 10; // Example value only
     ///
     /// // SAFETY: fd must be a valid, open file descriptor to a TUN device
     /// let dev = unsafe { SyncDevice::from_fd(fd)? };
@@ -151,7 +152,7 @@ impl SyncDevice {
     ///
     /// // On Android, obtain fd from VpnService.Builder.establish()
     /// // ParcelFileDescriptor vpnInterface = builder.establish();
-    /// // int fd = vpnInterface.getFd();
+    /// // int fd = vpnInterface.detachFd(); // transfer ownership
     /// let fd = 10; // Example value - obtain from VpnService
     ///
     /// // SAFETY: fd must be valid and open
@@ -165,10 +166,6 @@ impl SyncDevice {
     /// # }
     /// # Ok::<(), std::io::Error>(())
     /// ```
-    /// # Safety
-    /// On Linux, the descriptor must use `IFF_NO_PI` framing and must not use
-    /// `IFF_VNET_HDR`. Linux does not expose enough read-only state to recover
-    /// arbitrary packet-information/offload framing safely from an adopted fd.
     #[cfg(unix)]
     pub unsafe fn from_fd(fd: RawFd) -> std::io::Result<Self> {
         // SAFETY: from_fd forwards its documented ownership and descriptor-validity contract.
@@ -847,6 +844,10 @@ impl IntoRawFd for SyncDevice {
 }
 
 #[cfg(unix)]
+/// A synchronous device that borrows a Unix file descriptor.
+///
+/// Dropping it does not close the descriptor or perform owned-device cleanup.
+/// The caller must keep the descriptor open and manage its eventual closure.
 pub struct BorrowedSyncDevice<'dev> {
     dev: SyncDevice,
     _phantom: std::marker::PhantomData<&'dev SyncDevice>,
@@ -860,8 +861,11 @@ impl Deref for BorrowedSyncDevice<'_> {
 }
 #[cfg(unix)]
 impl BorrowedSyncDevice<'_> {
+    /// Borrows a configured TUN/TAP descriptor without taking ownership.
+    ///
     /// # Safety
-    /// The fd passed in must be a valid, open file descriptor.
+    /// The fd must refer to a valid, open TUN/TAP descriptor that remains open
+    /// and is not used incompatibly for the lifetime of the returned device.
     /// On Linux, it must use `IFF_NO_PI` framing and must not use `IFF_VNET_HDR`.
     /// Unlike [`SyncDevice::from_fd`], this function does **not** take ownership of `fd`,
     /// and therefore will not close it when dropped.  

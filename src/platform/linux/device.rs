@@ -446,7 +446,8 @@ impl DeviceImpl {
     ///
     /// # Returns
     ///
-    /// Returns the total number of bytes successfully sent, or an I/O error.
+    /// Returns the total bytes written to the device, including virtio headers
+    /// when offload is enabled, or an I/O error.
     ///
     /// # Example
     ///
@@ -569,7 +570,8 @@ impl DeviceImpl {
     /// * `bufs` - A mutable slice of buffers to store the segmented packets. Each buffer will
     ///   receive one MTU-sized packet after GSO splitting.
     /// * `sizes` - A mutable slice to store the actual size of each packet in `bufs`.
-    ///   Must have the same length as `bufs`.
+    ///   Must have the same nonzero length as `bufs`. Only the first returned
+    ///   number of entries contain results.
     /// * `offset` - The byte offset within each output buffer where packet data should be written.
     ///   This allows for pre-allocated header space.
     ///
@@ -1138,10 +1140,8 @@ impl DeviceImpl {
     }
     /// Removes an IP address from the interface.
     ///
-    /// For IPv4 addresses, it iterates over the current addresses and if a match is found,
-    /// resets the address to `0.0.0.0` (unspecified).
-    /// For IPv6 addresses, it retrieves the interface addresses by name and removes the matching address,
-    /// taking into account its prefix length.
+    /// Finds matching configured addresses and removes them, including their
+    /// prefix lengths. Requires the `address-management` feature.
     ///
     /// # Example
     ///

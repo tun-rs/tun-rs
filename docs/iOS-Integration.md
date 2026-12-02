@@ -18,15 +18,28 @@ On iOS and tvOS, you cannot create TUN interfaces directly. Instead, you must:
 1. Use `NEPacketTunnelProvider` to establish a VPN tunnel
 2. Get the file descriptor from the packet flow
 3. Pass the file descriptor to your Rust code via FFI
-4. Use `tun_rs::SyncDevice::from_fd()` or `tun_rs::AsyncDevice::from_fd()` to manage the tunnel
+4. Borrow the descriptor with `BorrowedSyncDevice` or `BorrowedAsyncDevice` while
+   the provider keeps it open
+
+The descriptor discovered below remains owned by the system/provider. Do not pass
+it to `from_fd`, which takes ownership and closes it. If ownership is actually
+transferred (or you have duplicated the descriptor), `from_fd` can be used
+instead. Coordinate shutdown so all Rust I/O has stopped before the provider
+closes the descriptor. Async setup may change its nonblocking state.
 
 ## Getting the File Descriptor
 
 ### iOS 16+ Recommended Method
 
-Starting with iOS 16, the Key-Value Observing (KVO) approach for accessing `socket.fileDescriptor` may return `nil`. The recommended approach is to search for the file descriptor by iterating through available file descriptors and matching against the utun control socket.
+Starting with iOS 16, the Key-Value Observing (KVO) approach for accessing
+`socket.fileDescriptor` may return `nil`. One alternative is to search for a
+utun control socket. This is not a public NetworkExtension descriptor API:
+the bounded search can miss a descriptor, or select the wrong one if multiple
+utun sockets are open. Validate this approach for your application and OS.
+Alternatively, enable `utun_fd` and call `tun_rs::apple::utun_fd()` from Rust;
+it searches descriptors 0 through 1023 and returns a borrowed descriptor number.
 
-Here's the robust method adapted from [WireGuard](https://github.com/WireGuard/wireguard-apple):
+Here's a search method adapted from [WireGuard](https://github.com/WireGuard/wireguard-apple):
 
 ```swift
 import Foundation
@@ -44,7 +57,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         
         // Search through file descriptors to find the utun socket
-        // Note: Range 0...1024 is used to ensure we find the fd. In practice, the utun
+        // Note: This bounded range may miss the fd. In practice, the utun
         // socket is typically in the low range (< 100) and found quickly. This method
         // is from WireGuard's production implementation and only runs once at tunnel startup.
         for fd: Int32 in 0...1024 {
@@ -140,7 +153,8 @@ If you encounter issues with the file descriptor being `nil`, switch to the reco
 
 ## Complete Integration Example
 
-Here's a complete example showing both Swift and Rust sides:
+The following illustrates both Swift and Rust sides. Applications must add
+worker lifecycle coordination and error propagation appropriate to their VPN.
 
 ### Swift Side (PacketTunnelProvider)
 
@@ -161,7 +175,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         
         // Search through file descriptors to find the utun socket
-        // Note: Range 0...1024 ensures we find the fd. In practice, found quickly in low range.
+        // This bounded range may miss the fd or find a different utun socket.
         for fd: Int32 in 0...1024 {
             var addr = sockaddr_ctl()
             var ret: Int32 = -1
@@ -253,7 +267,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         os_log(.info, "Stopping tunnel, reason: %{public}@", String(describing: reason))
         
-        // Signal your Rust code to stop (you may need to implement a stop mechanism)
+        // Signal Rust to stop. Production code must also wait for the worker
+        // to exit before allowing the provider-owned fd to close.
         stop_tun()
         
         completionHandler()
@@ -273,8 +288,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 ```rust
 use std::os::unix::io::RawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use tun_rs::SyncDevice;
+use tun_rs::BorrowedSyncDevice;
 
 // Global flag to signal tunnel shutdown
 static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
@@ -284,9 +298,9 @@ pub extern "C" fn start_tun(fd: std::os::raw::c_int) {
     // Relaxed ordering is sufficient for a simple flag with no dependent variables
     SHOULD_STOP.store(false, Ordering::Relaxed);
     
-    // Create device from file descriptor
+    // SAFETY: the provider must keep the descriptor open until this function returns.
     let tun = unsafe {
-        match SyncDevice::from_fd(fd as RawFd) {
+        match BorrowedSyncDevice::borrow_raw(fd as RawFd) {
             Ok(device) => device,
             Err(e) => {
                 eprintln!("Failed to create device from fd {}: {:?}", fd, e);
@@ -294,6 +308,10 @@ pub extern "C" fn start_tun(fd: std::os::raw::c_int) {
             }
         }
     };
+    if let Err(e) = tun.set_nonblocking(true) {
+        eprintln!("Failed to set nonblocking mode: {e}");
+        return;
+    }
     
     println!("Tunnel started with fd {}", fd);
     
@@ -315,10 +333,10 @@ pub extern "C" fn start_tun(fd: std::os::raw::c_int) {
                 // Process packet here
                 // For example, parse IP header, handle routing, etc.
                 
-                // Echo back (for testing)
-                if let Err(e) = tun.send(&buf[..len]) {
-                    eprintln!("Failed to send packet: {:?}", e);
-                }
+                // Generate a response separately if appropriate.
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
             Err(e) => {
                 eprintln!("Failed to receive packet: {:?}", e);
@@ -349,7 +367,7 @@ If you prefer async operations:
 use std::os::unix::io::RawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::runtime::Runtime;
-use tun_rs::AsyncDevice;
+use tun_rs::BorrowedAsyncDevice;
 
 static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
 
@@ -368,9 +386,9 @@ pub extern "C" fn start_tun(fd: std::os::raw::c_int) {
     };
     
     rt.block_on(async move {
-        // Create async device from file descriptor
+        // SAFETY: the provider must keep the descriptor open until this function returns.
         let tun = unsafe {
-            match AsyncDevice::from_fd(fd as RawFd) {
+            match BorrowedAsyncDevice::borrow_raw(fd as RawFd) {
                 Ok(device) => device,
                 Err(e) => {
                     eprintln!("Failed to create device from fd {}: {:?}", fd, e);
@@ -389,20 +407,17 @@ pub extern "C" fn start_tun(fd: std::os::raw::c_int) {
                 break;
             }
             
-            // Async receive
-            match tun.recv(&mut buf).await {
-                Ok(len) => {
+            // Periodically check the stop flag even when no packets arrive.
+            match tokio::time::timeout(std::time::Duration::from_millis(100), tun.recv(&mut buf)).await {
+                Ok(Ok(len)) => {
                     println!("Received packet: {} bytes", len);
-                    
-                    // Process and echo back
-                    if let Err(e) = tun.send(&buf[..len]).await {
-                        eprintln!("Failed to send: {:?}", e);
-                    }
+                    // Process the outgoing IP packet here.
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     eprintln!("Failed to receive: {:?}", e);
                     break;
                 }
+                Err(_) => continue,
             }
         }
         
@@ -431,8 +446,16 @@ tun-rs = "2"
 
 # For async support
 # tun-rs = { version = "2", features = ["async"] }
-# tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+# tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 ```
+
+These shutdown loops are illustrative and assume one tunnel at a time. In
+production, coordinate startup and shutdown to prevent a stop signal racing
+with the worker's flag reset, then signal the worker and wait
+for it to finish before completing `stopTunnel`; a flag alone does not wake a
+blocking read. The synchronous example uses nonblocking polling, which changes
+the shared descriptor's mode. `interruptible` I/O or async cancellation can
+provide a more direct wakeup mechanism.
 
 ## WireGuardKit Method (Alternative)
 
