@@ -26,7 +26,7 @@
 - **TUN 与 TAP**：分别处理三层 IP 数据包和二层以太网帧。
 - **地址管理**：支持为接口配置多个 IPv4 和 IPv6 地址。
 - **同步与异步 I/O**：可选 Tokio 或 async-io 后端，以及基于 `Stream`/`Sink` 的帧编解码接口。
-- **Linux 优化**：支持 TSO/GSO、GRO、多队列和可选的 qdisc 背压。
+- **Linux 优化**：TUN 支持 TSO/GSO、GRO；支持多队列和可选的 qdisc 背压。
 - **平台功能**：macOS 使用 `feth` 实现 TAP；Windows 支持 DNS 配置；macOS 和 BSD 支持可配置的路由管理。
 - **可中断 I/O**：可选的同步 I/O 中断事件和接收超时。
 - **移动端集成**：通过文件描述符接入系统 VPN 接口。
@@ -35,7 +35,7 @@
 
 | 平台 | TUN | TAP | 说明 |
 |------|:---:|:---:|------|
-| Linux | ✅ | ✅ | 支持 offload 和多队列 |
+| Linux | ✅ | ✅ | TUN 支持 offload；支持多队列 |
 | Windows | ✅ | ✅ | 使用 Wintun DLL（支持的平台可嵌入）或 tap-windows 驱动 |
 | macOS | ✅ | ✅ | TAP 使用 `feth` 接口对 |
 | FreeBSD | ✅ | ✅ | FreeBSD 12.0 及更早版本无法实时跟踪重命名，回退到最后已知的接口名 |
@@ -196,7 +196,7 @@ fn receive(fd: RawFd) -> std::io::Result<()> {
 
 ### Linux offload（TSO/GSO/GRO）
 
-启用 offload 后，使用批量 API 处理 virtio 头以及数据包分段和合并。这是软件/内核 offload，并不要求硬件 offload。
+offload 仅支持 TUN（`Layer::L3`）；为 TAP（`Layer::L2`）启用时，构建设备将返回 `InvalidInput`。启用 offload 后，使用批量 API 处理 virtio 头以及数据包分段和合并。这是软件/内核 offload，并不要求硬件 offload。
 
 ```rust
 use tun_rs::{DeviceBuilder, IDEAL_BATCH_SIZE, VIRTIO_NET_HDR_LEN};
@@ -324,14 +324,21 @@ pub extern "C" fn start_tun(fd: std::os::raw::c_int) {
 
 ### Android
 
-通过 `VpnService` 建立接口，并使用 `detachFd()` 将描述符所有权转交给 Rust：
+通过 `VpnService` 建立接口，并使用 `detachFd()` 将描述符所有权转交给 Rust。示例路由所有 IPv4 流量；可按需缩小路由范围，并保护 VPN 传输 socket 以免流量被路由回 VPN。阻塞模式使同步接收循环在数据包之间等待：
 
 ```java
 VpnService.Builder builder = new VpnService.Builder();
-builder.allowFamily(OsConstants.AF_INET).addAddress("10.0.0.2", 24);
+builder.allowFamily(OsConstants.AF_INET)
+    .addAddress("10.0.0.2", 24)
+    .addRoute("0.0.0.0", 0)
+    .setBlocking(true);
 ParcelFileDescriptor vpnInterface = builder.setSession("tun-rs").establish();
+if (vpnInterface == null) {
+    throw new IllegalStateException("VPN 权限已撤销");
+}
 int fd = vpnInterface.detachFd();
-startTunNative(fd); // 通过 JNI 桥接到 Rust
+// 阻塞接收循环不能运行在主线程；通过 JNI 桥接到 Rust。
+new Thread(() -> startTunNative(fd)).start();
 ```
 
 ```rust
@@ -341,8 +348,15 @@ pub extern "C" fn startTunNative(fd: std::os::raw::c_int) {
     // SAFETY: detachFd 已转移已配置 VPN 描述符的所有权。
     let tun = unsafe { tun_rs::SyncDevice::from_fd(fd).unwrap() };
     let mut buf = [0u8; 1500];
-    while let Ok(len) = tun.recv(&mut buf) {
-        // 处理 buf[..len]。
+    loop {
+        match tun.recv(&mut buf) {
+            Ok(len) => { /* 处理 buf[..len]。 */ }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                eprintln!("VPN 接收失败：{e}");
+                break;
+            }
+        }
     }
 }
 ```

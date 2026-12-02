@@ -560,8 +560,10 @@ impl DeviceBuilderGuard<'_> {
     ///
     /// Use [`recv_multiple`](crate::SyncDevice::recv_multiple) and
     /// [`send_multiple`](crate::SyncDevice::send_multiple) to handle that framing.
-    /// UDP offload is enabled only when the kernel supports it. Linux rejects
-    /// enabling both offload and packet information.
+    /// UDP offload is enabled only when the kernel supports it. Offload is
+    /// supported only for TUN ([`Layer::L3`]); enabling it for TAP
+    /// ([`Layer::L2`]) or together with packet information returns
+    /// [`io::ErrorKind::InvalidInput`] when building the device.
     ///
     /// # Arguments
     ///
@@ -1132,12 +1134,13 @@ impl DeviceBuilder {
         self.tx_queue_len = Some(tx_queue_len);
         self
     }
-    /// Enables TUN/TAP offload on Linux (disabled by default).
+    /// Enables TUN ([`Layer::L3`]) offload on Linux (disabled by default).
     ///
     /// Use `recv_multiple`/`send_multiple` to handle virtio framing. TCP
     /// offload must be supported by the kernel; UDP offload is optional and
-    /// can be checked with `udp_gso()`. Cannot be combined with
-    /// `packet_information(true)`.
+    /// can be checked with `udp_gso()`. Enabling offload for TAP ([`Layer::L2`])
+    /// or combining it with `packet_information(true)` returns
+    /// [`io::ErrorKind::InvalidInput`] when building the device.
     #[cfg(target_os = "linux")]
     pub fn offload(mut self, offload: bool) -> Self {
         self.offload = Some(offload);

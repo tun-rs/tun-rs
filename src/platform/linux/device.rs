@@ -95,6 +95,21 @@ pub struct DeviceImpl {
 impl DeviceImpl {
     /// Create a new `Device` for the given `Configuration`.
     pub(crate) fn new(config: DeviceConfig) -> std::io::Result<Self> {
+        let offload = config.offload.unwrap_or(false);
+        let packet_information = config.packet_information.unwrap_or(false);
+        if offload && config.layer.unwrap_or(Layer::L3) == Layer::L2 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Linux offload is only supported for TUN (Layer::L3), not TAP (Layer::L2)",
+            ));
+        }
+        if packet_information && offload {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Linux packet_information and offload cannot be enabled together",
+            ));
+        }
+
         let dev_name = match config.dev_name.as_ref() {
             Some(tun_name) => {
                 let tun_name = CString::new(tun_name.clone())?;
@@ -144,15 +159,7 @@ impl DeviceImpl {
             let iff_no_pi = ifreq_flag(IFF_NO_PI)?;
             let iff_vnet_hdr = ifreq_flag(libc::IFF_VNET_HDR)?;
             let iff_multi_queue = ifreq_flag(IFF_MULTI_QUEUE)?;
-            let packet_information = config.packet_information.unwrap_or(false);
-            let offload = config.offload.unwrap_or(false);
             let backpressure = config.backpressure.unwrap_or(false);
-            if packet_information && offload {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Linux packet_information and offload cannot be enabled together",
-                ));
-            }
             req.ifr_ifru.ifru_flags = device_type
                 | if packet_information { 0 } else { iff_no_pi }
                 | if multi_queue { iff_multi_queue } else { 0 }

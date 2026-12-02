@@ -39,7 +39,7 @@
 - ✅ **Runtime Flexibility**: Optional `tokio` or `async-io` integration for async operations
 
 ### Platform-Specific Optimizations
-- 🚀 **Software Offload**: Linux TUN/TAP GSO segmentation and GRO coalescing
+- 🚀 **Software Offload**: Linux TUN GSO segmentation and GRO coalescing
 - 🔀 **Multi-Queue**: Leverage multiple CPU cores with multi-queue support on Linux
 - 🚦 **Backpressure**: Optional Linux qdisc backpressure on supported kernels
 - 🍎 **macOS TAP**: Native TAP implementation using `feth` pairs
@@ -55,7 +55,7 @@
 
 | Platform     | TUN | TAP | Notes |
 |--------------|:---:|:---:|-------|
-| **Linux**    | ✅  | ✅  | Full offload & multi-queue support |
+| **Linux**    | ✅  | ✅  | TUN offload; multi-queue support |
 | **Windows**  | ✅  | ✅  | Wintun DLL (external or embedded on supported targets) / tap-windows driver |
 | **macOS**    | ✅  | ✅* | TAP via feth pairs |
 | **FreeBSD**  | ✅  | ✅  | Full support; on FreeBSD 12.0 and earlier, live interface rename tracking falls back to the last known name |
@@ -295,6 +295,8 @@ adopted or borrowed descriptors must use `IFF_NO_PI` and must not use
 
 ### Linux Offload (TSO/GSO/GRO)
 
+Offload is supported only for TUN (`Layer::L3`); enabling it for TAP
+(`Layer::L2`) returns `InvalidInput` when building the device.
 With offload enabled, use the batch APIs to handle virtio headers and segment
 or coalesce packets. This is software/kernel offload, not a hardware requirement:
 
@@ -557,7 +559,10 @@ pub extern "C" fn start_tun(fd: std::os::raw::c_int) {
 
 ### Android
 
-Integrate with Android `VpnService`:
+Integrate with Android `VpnService`. This example routes all IPv4 traffic;
+use a narrower route if appropriate and protect the VPN transport socket from
+being routed back into the VPN. Blocking mode keeps the synchronous receive
+loop waiting between packets:
 
 ```java
 // Java
@@ -565,14 +570,19 @@ private void startVpn() {
     VpnService.Builder builder = new VpnService.Builder();
     builder
         .allowFamily(OsConstants.AF_INET)
-        .addAddress("10.0.0.2", 24);
+        .addAddress("10.0.0.2", 24)
+        .addRoute("0.0.0.0", 0)
+        .setBlocking(true);
     ParcelFileDescriptor vpnInterface = builder
         .setSession("tun-rs")
         .establish();
+    if (vpnInterface == null) {
+        throw new IllegalStateException("VPN permission was revoked");
+    }
     int fd = vpnInterface.detachFd(); // Transfer ownership to Rust
     
-    // Pass fd to Rust via JNI
-    startTunNative(fd);
+    // The blocking receive loop must not run on the main thread.
+    new Thread(() -> startTunNative(fd)).start();
 }
 ```
 
@@ -583,8 +593,15 @@ pub extern "C" fn startTunNative(fd: std::os::raw::c_int) {
     // SAFETY: detachFd transferred ownership of the configured VPN descriptor.
     let tun = unsafe { tun_rs::SyncDevice::from_fd(fd).unwrap() };
     let mut buf = [0u8; 1500];
-    while let Ok(len) = tun.recv(&mut buf) {
-        // Process packet
+    loop {
+        match tun.recv(&mut buf) {
+            Ok(len) => { /* Process packet in buf[..len] */ }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                eprintln!("VPN receive failed: {e}");
+                break;
+            }
+        }
     }
 }
 ```

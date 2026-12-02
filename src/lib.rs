@@ -135,7 +135,8 @@ dev.add_address_v6("CDCD:910A:2222:5498:8475:1111:3900:2021", 64).unwrap();
 
 ### Linux Offload (TSO/GSO)
 
-On Linux, enable offload for improved throughput:
+On Linux, enable offload on a TUN (`Layer::L3`) device for improved throughput.
+TAP (`Layer::L2`) offload is not supported:
 
 ```no_run
 #[cfg(target_os = "linux")]
