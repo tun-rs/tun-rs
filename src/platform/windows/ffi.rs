@@ -719,7 +719,7 @@ pub fn set_interface_metric(index: u32, metric: u32) -> io::Result<()> {
         }
 
         row.Metric = metric;
-        row.UseAutomaticMetric = false;
+        row.UseAutomaticMetric = 0;
         // `GetIpInterfaceEntry` may return a `SitePrefixLength` that
         // `SetIpInterfaceEntry` rejects when writing the row back.
         row.SitePrefixLength = 0;
