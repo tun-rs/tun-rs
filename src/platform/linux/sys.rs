@@ -1,5 +1,5 @@
 use libc::{c_int, ifreq, in6_ifreq};
-use nix::{ioctl_read, ioctl_read_bad, ioctl_write_ptr, ioctl_write_ptr_bad};
+use nix::{ioctl_read, ioctl_read_bad, ioctl_write_int, ioctl_write_ptr, ioctl_write_ptr_bad};
 
 ioctl_read_bad!(siocgifflags, 0x8913, ifreq);
 ioctl_write_ptr_bad!(siocsifflags, 0x8914, ifreq);
@@ -27,8 +27,21 @@ ioctl_write_ptr_bad!(change_tx_queue_len, 0x8943, ifreq);
 ioctl_read!(tungetiff, b'T', 210, c_int);
 
 ioctl_write_ptr!(tunsetiff, b'T', 202, c_int);
-ioctl_write_ptr!(tunsetpersist, b'T', 203, c_int);
-ioctl_write_ptr!(tunsetowner, b'T', 204, c_int);
-ioctl_write_ptr!(tunsetgroup, b'T', 206, c_int);
-ioctl_write_ptr!(tunsetoffload, b'T', 208, c_int);
+ioctl_write_int!(tunsetpersist, b'T', 203);
+ioctl_write_int!(tunsetowner, b'T', 204);
+ioctl_write_int!(tunsetgroup, b'T', 206);
+ioctl_write_int!(tunsetoffload, b'T', 208);
 ioctl_write_ptr!(tunsetvnethdrsz, b'T', 216, c_int);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tun_integer_ioctls_accept_values() {
+        let _: unsafe fn(c_int, libc::c_ulong) -> nix::Result<c_int> = tunsetpersist;
+        let _: unsafe fn(c_int, libc::c_ulong) -> nix::Result<c_int> = tunsetowner;
+        let _: unsafe fn(c_int, libc::c_ulong) -> nix::Result<c_int> = tunsetgroup;
+        let _: unsafe fn(c_int, libc::c_ulong) -> nix::Result<c_int> = tunsetoffload;
+    }
+}
