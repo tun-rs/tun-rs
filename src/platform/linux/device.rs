@@ -194,7 +194,7 @@ impl DeviceImpl {
                 // cannot safely expose the fd as an offload-unaware device:
                 // stale device-wide GSO state can otherwise deliver packets
                 // whose framing this instance does not understand.
-                tunsetoffload(tun_fd.inner, 0 as _).map_err(io::Error::from)?;
+                tunsetoffload(tun_fd.inner, 0).map_err(io::Error::from)?;
                 (false, false)
             };
 
@@ -365,7 +365,7 @@ impl DeviceImpl {
     pub fn persist(&self) -> io::Result<()> {
         let _guard = crate::platform::unix::write_operation_lock(&self.op_lock);
         unsafe {
-            if let Err(err) = tunsetpersist(self.as_raw_fd(), &1) {
+            if let Err(err) = tunsetpersist(self.as_raw_fd(), 1) {
                 Err(io::Error::from(err))
             } else {
                 Ok(())
@@ -397,7 +397,7 @@ impl DeviceImpl {
     pub fn user(&self, value: i32) -> io::Result<()> {
         let _guard = crate::platform::unix::write_operation_lock(&self.op_lock);
         unsafe {
-            if let Err(err) = tunsetowner(self.as_raw_fd(), &value) {
+            if let Err(err) = tunsetowner(self.as_raw_fd(), value as libc::c_ulong) {
                 Err(io::Error::from(err))
             } else {
                 Ok(())
@@ -429,7 +429,7 @@ impl DeviceImpl {
     pub fn group(&self, value: i32) -> io::Result<()> {
         let _guard = crate::platform::unix::write_operation_lock(&self.op_lock);
         unsafe {
-            if let Err(err) = tunsetgroup(self.as_raw_fd(), &value) {
+            if let Err(err) = tunsetgroup(self.as_raw_fd(), value as libc::c_ulong) {
                 Err(io::Error::from(err))
             } else {
                 Ok(())
