@@ -32,3 +32,16 @@ ioctl_write_int!(tunsetowner, b'T', 204);
 ioctl_write_int!(tunsetgroup, b'T', 206);
 ioctl_write_int!(tunsetoffload, b'T', 208);
 ioctl_write_ptr!(tunsetvnethdrsz, b'T', 216, c_int);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tun_integer_ioctls_accept_values() {
+        let _: unsafe fn(c_int, libc::c_ulong) -> nix::Result<c_int> = tunsetpersist;
+        let _: unsafe fn(c_int, libc::c_ulong) -> nix::Result<c_int> = tunsetowner;
+        let _: unsafe fn(c_int, libc::c_ulong) -> nix::Result<c_int> = tunsetgroup;
+        let _: unsafe fn(c_int, libc::c_ulong) -> nix::Result<c_int> = tunsetoffload;
+    }
+}

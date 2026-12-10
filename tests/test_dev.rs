@@ -673,6 +673,47 @@ fn linux_rejects_tap_with_offload_before_opening_device() {
     assert!(error.to_string().contains("TAP (Layer::L2)"));
 }
 
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[test]
+#[ignore = "requires CAP_NET_ADMIN"]
+fn linux_tun_owner_group_and_persistence_use_values() {
+    use std::os::fd::AsRawFd;
+
+    struct ClearPersistence(std::os::fd::RawFd);
+
+    impl Drop for ClearPersistence {
+        fn drop(&mut self) {
+            unsafe {
+                libc::ioctl(self.0, libc::TUNSETPERSIST, 0 as libc::c_ulong);
+            }
+        }
+    }
+
+    let dev = DeviceBuilder::new().build_sync().unwrap();
+    let _cleanup = ClearPersistence(dev.as_raw_fd());
+    let path = std::path::Path::new("/sys/class/net").join(dev.name().unwrap());
+    let read = |attribute: &str| std::fs::read_to_string(path.join(attribute)).unwrap();
+
+    for (value, expected) in [(0, "0"), (1234, "1234")] {
+        dev.user(value).unwrap();
+        dev.group(value).unwrap();
+        assert_eq!(read("owner").trim(), expected);
+        assert_eq!(read("group").trim(), expected);
+    }
+    assert_eq!(dev.user(-1).unwrap_err().raw_os_error(), Some(libc::EINVAL));
+    assert_eq!(
+        dev.group(-1).unwrap_err().raw_os_error(),
+        Some(libc::EINVAL)
+    );
+    assert_eq!(read("owner").trim(), "1234");
+    assert_eq!(read("group").trim(), "1234");
+
+    dev.persist().unwrap();
+    let flags = read("tun_flags");
+    let flags = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).unwrap();
+    assert_ne!(flags & libc::IFF_PERSIST as u32, 0);
+}
+
 /// Regression test for the device-wide TUN_F_* offload mask not being
 /// cleared on attach with `offload=false`.
 ///
