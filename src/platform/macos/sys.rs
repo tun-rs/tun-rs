@@ -5,6 +5,11 @@ use nix::{ioctl_readwrite, ioctl_write_ptr};
 
 pub const UTUN_CONTROL_NAME: &str = "com.apple.net.utun_control";
 pub const IN6_IFF_NODAD: i32 = 0x0020;
+/// `UTUN_OPT_MAX_PENDING_PACKETS` from `bsd/net/if_utun.h`.
+///
+/// The maximum number of packets utun queues on its control socket before it pauses the
+/// interface until the socket is read. The kernel default is 1.
+pub const UTUN_OPT_MAX_PENDING_PACKETS: libc::c_int = 16;
 
 #[allow(non_camel_case_types)]
 #[repr(C)]

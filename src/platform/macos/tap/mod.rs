@@ -452,6 +452,15 @@ impl Tap {
         event: &crate::InterruptEvent,
         timeout: Option<std::time::Duration>,
     ) -> io::Result<()> {
+        if event.is_trigger() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "trigger interrupt",
+            ));
+        }
+        if !self.buffer.lock().unwrap().is_empty() {
+            return Ok(());
+        }
         self.s_bpf_fd.wait_readable(Some(event), timeout)
     }
     #[cfg(feature = "interruptible")]

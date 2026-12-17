@@ -1,4 +1,5 @@
 use crate::builder::DeviceConfig;
+use crate::platform::macos::batch::SendOnce;
 use crate::platform::macos::sys::{
     ctl_info, ctliocginfo, in6_ifreq, siocgiflladdr, siocsiflladdr, siocsifmtu, IN6_IFF_NODAD,
     UTUN_CONTROL_NAME,
@@ -175,6 +176,37 @@ impl TunTap {
         match &self {
             TunTap::Tun(tun) => tun.send_vectored(bufs),
             TunTap::Tap(tap) => tap.send_vectored(bufs),
+        }
+    }
+    /// Sends a batch of packets with a single syscall (`sendmsg_x` on utun).
+    #[inline]
+    pub(crate) fn send_multiple_once<B: AsRef<[u8]>>(
+        &self,
+        bufs: &[B],
+        offset: usize,
+    ) -> Result<SendOnce, (usize, io::Error)> {
+        match &self {
+            TunTap::Tun(tun) => tun.send_multiple_once(bufs, offset),
+            TunTap::Tap(tap) => match tap.send(&bufs[0].as_ref()[offset..]) {
+                Ok(bytes) => Ok(SendOnce { packets: 1, bytes }),
+                Err(e) => Err((1, e)),
+            },
+        }
+    }
+    /// Receives a batch of packets with a single syscall (`recvmsg_x` on utun).
+    #[inline]
+    pub(crate) fn recv_multiple_once<B: AsMut<[u8]>>(
+        &self,
+        bufs: &mut [B],
+        sizes: &mut [usize],
+        offset: usize,
+    ) -> io::Result<usize> {
+        match &self {
+            TunTap::Tun(tun) => tun.recv_multiple_once(bufs, sizes, offset),
+            TunTap::Tap(tap) => {
+                sizes[0] = tap.recv(&mut bufs[0].as_mut()[offset..])?;
+                Ok(1)
+            }
         }
     }
     #[inline]
