@@ -532,7 +532,9 @@ impl DeviceBuilderGuard<'_> {
     ///
     /// let dev = DeviceBuilder::new()
     ///     .ipv4("10.0.0.1", 24, None)
-    ///     .with(|builder| builder.max_pending_packets(64))
+    ///     .with(|builder| {
+    ///         builder.max_pending_packets(64);
+    ///     })
     ///     .build_sync()?;
     /// # }
     /// # Ok::<(), std::io::Error>(())
