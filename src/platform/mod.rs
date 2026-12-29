@@ -799,6 +799,44 @@ impl SyncDevice {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "interruptible"))]
+impl SyncDevice {
+    /// Interruptible version of [`send_multiple`](DeviceImpl::send_multiple).
+    pub fn send_multiple_intr<B: AsRef<[u8]>>(
+        &self,
+        bufs: &[B],
+        offset: usize,
+        event: &InterruptEvent,
+    ) -> std::io::Result<usize> {
+        self.send_multiple0(bufs, offset, |tun, bufs| loop {
+            if let Err(e) = tun.wait_writable_interruptible(event) {
+                return Err((0, e));
+            }
+            match tun.send_multiple_once(bufs, offset) {
+                Err((_, ref e)) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                rs => return rs,
+            }
+        })
+    }
+    /// Interruptible version of [`recv_multiple`](DeviceImpl::recv_multiple).
+    pub fn recv_multiple_intr<B: AsRef<[u8]> + AsMut<[u8]>>(
+        &self,
+        bufs: &mut [B],
+        sizes: &mut [usize],
+        offset: usize,
+        event: &InterruptEvent,
+    ) -> std::io::Result<usize> {
+        crate::platform::macos::batch::check_recv_bufs(bufs, sizes, offset)?;
+        loop {
+            self.0.tun.wait_readable_interruptible(event, None)?;
+            match self.0.tun.recv_multiple_once(bufs, sizes, offset) {
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                rs => return rs,
+            }
+        }
+    }
+}
+
 impl Deref for SyncDevice {
     type Target = DeviceImpl;
     fn deref(&self) -> &Self::Target {

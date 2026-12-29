@@ -6,6 +6,9 @@ use crate::{
 
 //const OVERWRITE_SIZE: usize = std::mem::size_of::<libc::__c_anonymous_ifr_ifru>();
 
+use crate::platform::macos::batch::{
+    check_recv_bufs, check_send_bufs, send_multiple_loop, SendOnce,
+};
 use crate::platform::macos::tuntap::TunTap;
 use crate::platform::unix::device::{ctl, ctl_v6};
 use crate::platform::unix::Tun;
@@ -430,4 +433,257 @@ impl DeviceImpl {
         let _guard = crate::platform::unix::read_operation_lock(&self.op_lock);
         self.tun.mac_address()
     }
+}
+
+// Batched I/O, mirroring the Linux `send_multiple` / `recv_multiple` API.
+impl DeviceImpl {
+    /// Sets the maximum number of packets the utun driver queues on the device socket
+    /// (`UTUN_OPT_MAX_PENDING_PACKETS`).
+    ///
+    /// The kernel default is 1: after handing one packet to the socket, utun pauses the
+    /// interface until the socket is read. In that mode every read returns exactly one
+    /// packet, so [`recv_multiple`](Self::recv_multiple) can never batch. Raising this value
+    /// lets packets accumulate so that a single `recvmsg_x` call can return many of them.
+    ///
+    /// The device socket drops packets with `ENOBUFS` once its queued bytes reach
+    /// `SO_RCVBUF` (512 KB by default), so this method also tries to grow `SO_RCVBUF` to
+    /// hold `max_pending_packets` packets of the current MTU. If the receive buffer cannot be
+    /// grown enough (it is capped by `kern.ipc.maxsockbuf`), the value is reduced to what fits.
+    /// Use [`max_pending_packets`](Self::max_pending_packets) to read back the effective value.
+    ///
+    /// # Platform
+    ///
+    /// macOS utun only. Returns `Unsupported` for feth-based TAP devices.
+    pub fn set_max_pending_packets(&self, max_pending_packets: u32) -> io::Result<()> {
+        let TunTap::Tun(tun) = &self.tun else {
+            return Err(io::Error::from(ErrorKind::Unsupported));
+        };
+        if max_pending_packets == 0 {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "max_pending_packets must be greater than 0",
+            ));
+        }
+        let fd = tun.as_raw_fd();
+        let packet_size = self.mtu()? as usize + crate::PACKET_INFORMATION_LENGTH;
+        // Keep 1/8 of the receive buffer as headroom, like sing-tun does.
+        let wanted_buffer = (max_pending_packets as usize * packet_size)
+            .saturating_mul(8)
+            .div_ceil(7);
+        let mut buffer = getsockopt_int(fd, libc::SOL_SOCKET, libc::SO_RCVBUF)? as usize;
+        if buffer < wanted_buffer {
+            let mut size = wanted_buffer.min(libc::c_int::MAX as usize);
+            while size > buffer {
+                if setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, size as libc::c_int)
+                    .is_ok()
+                {
+                    break;
+                }
+                size /= 2;
+            }
+            buffer = getsockopt_int(fd, libc::SOL_SOCKET, libc::SO_RCVBUF)? as usize;
+        }
+        // Multiply before dividing so that this is the exact inverse of `wanted_buffer`
+        // (`buffer / 8 * 7` would round down and lose one packet).
+        let fit = (buffer.saturating_mul(7) / 8 / packet_size).max(1);
+        let pending = (max_pending_packets as usize).min(fit);
+        if pending < max_pending_packets as usize {
+            log::warn!(
+                "max_pending_packets reduced from {max_pending_packets} to {pending} \
+                 to fit SO_RCVBUF ({buffer} bytes)"
+            );
+        }
+        setsockopt_int(
+            fd,
+            libc::SYSPROTO_CONTROL,
+            UTUN_OPT_MAX_PENDING_PACKETS,
+            pending as libc::c_int,
+        )
+    }
+    /// Retrieves the maximum number of packets the utun driver queues on the device socket.
+    ///
+    /// See [`set_max_pending_packets`](Self::set_max_pending_packets).
+    ///
+    /// # Platform
+    ///
+    /// macOS utun only. Returns `Unsupported` for feth-based TAP devices.
+    pub fn max_pending_packets(&self) -> io::Result<u32> {
+        let TunTap::Tun(tun) = &self.tun else {
+            return Err(io::Error::from(ErrorKind::Unsupported));
+        };
+        let value = getsockopt_int(
+            tun.as_raw_fd(),
+            libc::SYSPROTO_CONTROL,
+            UTUN_OPT_MAX_PENDING_PACKETS,
+        )?;
+        Ok(value as u32)
+    }
+    /// Sends multiple packets in a batch.
+    ///
+    /// On utun devices the packets are submitted with the private `sendmsg_x` syscall
+    /// (up to 64 packets per syscall). If `sendmsg_x` is unavailable, or the device is a
+    /// feth-based TAP, the packets are written one at a time.
+    ///
+    /// # Arguments
+    ///
+    /// * `bufs` - The packets to send. The packet data of `bufs[i]` is `bufs[i][offset..]`.
+    /// * `offset` - The byte offset within each buffer where the packet data begins.
+    ///
+    /// # Returns
+    ///
+    /// Returns the total number of bytes successfully sent, or an I/O error. As on Linux, an
+    /// error does not stop the remaining packets from being sent; the last error is
+    /// returned. Note that `sendmsg_x` does not report how many packets were consumed when
+    /// it fails, so the whole failing batch is treated as consumed.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # #[cfg(target_os = "macos")]
+    /// # {
+    /// use tun_rs::DeviceBuilder;
+    ///
+    /// let dev = DeviceBuilder::new()
+    ///     .ipv4("10.0.0.1", 24, None)
+    ///     .build_sync()?;
+    ///
+    /// let offset = 0;
+    /// let mut bufs: Vec<Vec<u8>> = vec![/* IP packets starting at `offset` */];
+    /// let bytes_sent = dev.send_multiple(&mut bufs, offset)?;
+    /// println!("Sent {} bytes across {} packets", bytes_sent, bufs.len());
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// # Platform
+    ///
+    /// Available on Linux and macOS. The Linux version additionally takes a `GROTable`.
+    pub fn send_multiple<B: AsRef<[u8]>>(&self, bufs: &[B], offset: usize) -> io::Result<usize> {
+        self.send_multiple0(bufs, offset, |tun, bufs| {
+            tun.send_multiple_once(bufs, offset)
+        })
+    }
+    pub(crate) fn send_multiple0<B: AsRef<[u8]>>(
+        &self,
+        bufs: &[B],
+        offset: usize,
+        send_once: impl FnMut(&TunTap, &[B]) -> Result<SendOnce, (usize, io::Error)>,
+    ) -> io::Result<usize> {
+        let mut send_once = send_once;
+        self.check_send_multiple(bufs, offset)?;
+        send_multiple_loop(bufs, |bufs| send_once(&self.tun, bufs))
+    }
+    pub(crate) fn check_send_multiple<B: AsRef<[u8]>>(
+        &self,
+        bufs: &[B],
+        offset: usize,
+    ) -> io::Result<()> {
+        check_send_bufs(bufs, offset, self.tun.ignore_packet_info())
+    }
+    /// Receives multiple packets in a batch.
+    ///
+    /// On utun devices the packets are received with the private `recvmsg_x` syscall
+    /// (up to 64 packets per syscall). If `recvmsg_x` is unavailable, or the device is a
+    /// feth-based TAP, a single packet is received.
+    ///
+    /// **Note:** utun only queues one packet on the device socket by default, so this returns
+    /// a single packet per call unless [`set_max_pending_packets`](Self::set_max_pending_packets)
+    /// (or [`DeviceBuilder::max_pending_packets`](crate::DeviceBuilder::max_pending_packets))
+    /// has been used to raise the limit.
+    ///
+    /// # Arguments
+    ///
+    /// * `bufs` - Buffers to store the received packets. Packet `i` is written to
+    ///   `bufs[i][offset..]`.
+    /// * `sizes` - Receives the size of each packet. Must have the same length as `bufs`.
+    /// * `offset` - The byte offset within each buffer where packet data should be written.
+    ///
+    /// # Returns
+    ///
+    /// Returns the number of packets received, or an I/O error.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// # #[cfg(target_os = "macos")]
+    /// # {
+    /// use tun_rs::DeviceBuilder;
+    ///
+    /// let dev = DeviceBuilder::new()
+    ///     .ipv4("10.0.0.1", 24, None)
+    ///     .build_sync()?;
+    ///
+    /// // Let utun queue more than one packet, otherwise every call returns one packet.
+    /// dev.set_max_pending_packets(64)?;
+    ///
+    /// let mut bufs = vec![vec![0u8; 1500]; 64];
+    /// let mut sizes = vec![0usize; 64];
+    /// let offset = 0;
+    /// loop {
+    ///     let num_packets = dev.recv_multiple(&mut bufs, &mut sizes, offset)?;
+    ///     for i in 0..num_packets {
+    ///         let packet = &bufs[i][offset..offset + sizes[i]];
+    ///         println!("Received packet {}: {} bytes", i, packet.len());
+    ///     }
+    /// }
+    /// # }
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// # Platform
+    ///
+    /// Available on Linux and macOS. The Linux version additionally takes an
+    /// `original_buffer` used for offload.
+    pub fn recv_multiple<B: AsRef<[u8]> + AsMut<[u8]>>(
+        &self,
+        bufs: &mut [B],
+        sizes: &mut [usize],
+        offset: usize,
+    ) -> io::Result<usize> {
+        check_recv_bufs(bufs, sizes, offset)?;
+        self.tun.recv_multiple_once(bufs, sizes, offset)
+    }
+}
+
+fn getsockopt_int(
+    fd: libc::c_int,
+    level: libc::c_int,
+    name: libc::c_int,
+) -> io::Result<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut len = mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let ret = unsafe {
+        libc::getsockopt(
+            fd,
+            level,
+            name,
+            &mut value as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if ret < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(value)
+}
+
+fn setsockopt_int(
+    fd: libc::c_int,
+    level: libc::c_int,
+    name: libc::c_int,
+    value: libc::c_int,
+) -> io::Result<()> {
+    let ret = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            name,
+            &value as *const _ as *const libc::c_void,
+            mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if ret < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
