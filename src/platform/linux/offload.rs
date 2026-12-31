@@ -1081,23 +1081,35 @@ fn wire_length_fields(pkt_len: usize, iph_len: usize, is_v6: bool) -> Option<(u1
     Some((ip_len, transport_len))
 }
 
+/// Returns `&bufs[shared]` and `&mut bufs[exclusive]`. The indices must differ.
+fn split_shared_mut<B>(bufs: &mut [B], shared: usize, exclusive: usize) -> (&B, &mut B) {
+    // Equal indices would also panic below, on the out-of-bounds index.
+    debug_assert_ne!(shared, exclusive, "GRO buffers must be distinct");
+    if shared < exclusive {
+        let (low, high) = bufs.split_at_mut(exclusive);
+        (&low[shared], &mut high[0])
+    } else {
+        let (low, high) = bufs.split_at_mut(shared);
+        (&high[0], &mut low[exclusive])
+    }
+}
+
 /// coalesceUDPPackets attempts to coalesce pkt with the packet described by
-/// item, and returns the outcome.
+/// item, and returns the outcome. `head` is the buffer at `item.bufs_index`.
 fn coalesce_udp_packets<B: ExpandBuffer>(
     pkt: &[u8],
     item: &mut UdpGROItem,
-    bufs: &mut [B],
+    head: &mut B,
     bufs_offset: usize,
     is_v6: bool,
 ) -> CoalesceResult {
-    let buf = bufs[item.bufs_index as usize].as_ref();
-    // let pkt_head = &buf[bufs_offset..]; // the packet that will end up at the front
+    let buf = head.as_ref();
     let headers_len = item.iph_len as usize + UDP_H_LEN;
     let coalesced_len = buf[bufs_offset..].len() + pkt.len() - headers_len;
     if wire_length_fields(coalesced_len, usize::from(item.iph_len), is_v6).is_none() {
         return CoalesceResult::ExceedsWireLength;
     }
-    if bufs[item.bufs_index as usize].buf_capacity() < bufs_offset * 2 + coalesced_len {
+    if head.buf_capacity() < bufs_offset * 2 + coalesced_len {
         // We don't want to allocate a new underlying array if capacity is
         // too small.
         return CoalesceResult::InsufficientCap;
@@ -1113,19 +1125,18 @@ fn coalesce_udp_packets<B: ExpandBuffer>(
     if !checksum_valid(pkt, item.iph_len, IPPROTO_UDP as _, is_v6) {
         return CoalesceResult::PktInvalidCSum;
     }
-    bufs[item.bufs_index as usize].buf_extend_from_slice(&pkt[headers_len..]);
+    head.buf_extend_from_slice(&pkt[headers_len..]);
     item.num_merged += 1;
     CoalesceResult::Success
 }
 
-/// coalesceTCPPackets attempts to coalesce pkt with the packet described by
-/// item, and returns the outcome. This function may swap bufs elements in the
-/// event of a prepend as item's bufs index is already being tracked for writing
-/// to a Device.
+/// coalesceTCPPackets attempts to coalesce the packet at pkt_bufs_index with
+/// the packet described by item, and returns the outcome. This function may
+/// swap bufs elements in the event of a prepend as item's bufs index is already
+/// being tracked for writing to a Device.
 #[allow(clippy::too_many_arguments)]
 fn coalesce_tcp_packets<B: ExpandBuffer>(
     mode: CanCoalesce,
-    pkt: &[u8],
     pkt_bufs_index: usize,
     gso_size: u16,
     seq: u32,
@@ -1135,15 +1146,17 @@ fn coalesce_tcp_packets<B: ExpandBuffer>(
     bufs_offset: usize,
     is_v6: bool,
 ) -> CoalesceResult {
+    let item_bufs_index = usize::from(item.bufs_index);
     let headers_len = (item.iph_len + item.tcph_len) as usize;
-    let coalesced_len =
-        bufs[item.bufs_index as usize].as_ref()[bufs_offset..].len() + pkt.len() - headers_len;
+    let pkt_len = bufs[pkt_bufs_index].as_ref()[bufs_offset..].len();
+    let coalesced_len = bufs[item_bufs_index].as_ref()[bufs_offset..].len() + pkt_len - headers_len;
     if wire_length_fields(coalesced_len, usize::from(item.iph_len), is_v6).is_none() {
         return CoalesceResult::ExceedsWireLength;
     }
     // Copy data
     if mode == CanCoalesce::Prepend {
-        if bufs[pkt_bufs_index].buf_capacity() < 2 * bufs_offset + coalesced_len {
+        let (head, pkt_buf) = split_shared_mut(bufs, item_bufs_index, pkt_bufs_index);
+        if pkt_buf.buf_capacity() < 2 * bufs_offset + coalesced_len {
             // We don't want to allocate a new underlying array if capacity is
             // too small.
             return CoalesceResult::InsufficientCap;
@@ -1151,41 +1164,38 @@ fn coalesce_tcp_packets<B: ExpandBuffer>(
         if psh_set {
             return CoalesceResult::PSHEnding;
         }
-        if item.num_merged == 0
-            && !checksum_valid(
-                &bufs[item.bufs_index as usize].as_ref()[bufs_offset..],
-                item.iph_len,
-                IPPROTO_TCP as _,
-                is_v6,
-            )
-        {
+        let head = &head.as_ref()[bufs_offset..];
+        if item.num_merged == 0 && !checksum_valid(head, item.iph_len, IPPROTO_TCP as _, is_v6) {
             return CoalesceResult::ItemInvalidCSum;
         }
-        if !checksum_valid(pkt, item.iph_len, IPPROTO_TCP as _, is_v6) {
+        if !checksum_valid(
+            &pkt_buf.as_ref()[bufs_offset..],
+            item.iph_len,
+            IPPROTO_TCP as _,
+            is_v6,
+        ) {
             return CoalesceResult::PktInvalidCSum;
         }
         item.sent_seq = seq;
-        let extend_by = coalesced_len - pkt.len();
-        let len = bufs[pkt_bufs_index].as_ref().len();
-        bufs[pkt_bufs_index].buf_resize(len + extend_by, 0);
-        let src = bufs[item.bufs_index as usize].as_ref()
-            [bufs_offset + headers_len..bufs_offset + headers_len + extend_by]
-            .to_vec();
-        bufs[pkt_bufs_index].as_mut()[bufs_offset + pkt.len()..bufs_offset + pkt.len() + extend_by]
-            .copy_from_slice(&src);
+        let extend_by = coalesced_len - pkt_len;
+        let len = pkt_buf.as_ref().len();
+        pkt_buf.buf_resize(len + extend_by, 0);
+        pkt_buf.as_mut()[bufs_offset + pkt_len..bufs_offset + pkt_len + extend_by]
+            .copy_from_slice(&head[headers_len..headers_len + extend_by]);
         // Flip the slice headers in bufs as part of prepend. The index of item
         // is already being tracked for writing.
-        bufs.swap(item.bufs_index as usize, pkt_bufs_index);
+        bufs.swap(item_bufs_index, pkt_bufs_index);
     } else {
-        // pkt_head = &bufs[item.bufs_index as usize][bufs_offset..];
-        if bufs[item.bufs_index as usize].buf_capacity() < 2 * bufs_offset + coalesced_len {
+        let (pkt_buf, head) = split_shared_mut(bufs, pkt_bufs_index, item_bufs_index);
+        let pkt = &pkt_buf.as_ref()[bufs_offset..];
+        if head.buf_capacity() < 2 * bufs_offset + coalesced_len {
             // We don't want to allocate a new underlying array if capacity is
             // too small.
             return CoalesceResult::InsufficientCap;
         }
         if item.num_merged == 0
             && !checksum_valid(
-                &bufs[item.bufs_index as usize].as_ref()[bufs_offset..],
+                &head.as_ref()[bufs_offset..],
                 item.iph_len,
                 IPPROTO_TCP as _,
                 is_v6,
@@ -1199,14 +1209,13 @@ fn coalesce_tcp_packets<B: ExpandBuffer>(
         if psh_set {
             // We are appending a segment with PSH set.
             item.psh_set = psh_set;
-            bufs[item.bufs_index as usize].as_mut()
-                [bufs_offset + item.iph_len as usize + TCP_FLAGS_OFFSET] |= TCP_FLAG_PSH;
+            head.as_mut()[bufs_offset + item.iph_len as usize + TCP_FLAGS_OFFSET] |= TCP_FLAG_PSH;
         }
         // https://github.com/WireGuard/wireguard-go/blob/12269c2761734b15625017d8565745096325392f/tun/offload_linux.go#L495
         // extendBy := len(pkt) - int(headersLen)
         // 		bufs[item.bufsIndex] = append(bufs[item.bufsIndex], make([]byte, extendBy)...)
         // 		copy(bufs[item.bufsIndex][bufsOffset+len(pktHead):], pkt[headersLen:])
-        bufs[item.bufs_index as usize].buf_extend_from_slice(&pkt[headers_len..]);
+        head.buf_extend_from_slice(&pkt[headers_len..]);
     }
 
     if gso_size > item.gso_size {
@@ -1242,8 +1251,9 @@ fn tcp_gro<B: ExpandBuffer>(
     table: &mut TcpGROTable,
     is_v6: bool,
 ) -> GroResult {
-    let pkt_storage = bufs[pkt_i].as_ref()[offset..].to_vec();
-    let pkt = pkt_storage.as_slice();
+    // Not copied: bufs[pkt_i] doesn't change until pkt is coalesced, so pkt is
+    // re-borrowed after each write to another buffer.
+    let pkt = &bufs[pkt_i].as_ref()[offset..];
     let mut iph_len = ((pkt[0] & 0x0F) * 4) as usize;
     if is_v6 {
         iph_len = 40;
@@ -1337,6 +1347,7 @@ fn tcp_gro<B: ExpandBuffer>(
         // sequence number perspective, however once an item is inserted into
         // the table it is never compared across other items later.
         let item = &mut items[i];
+        let pkt = &bufs[pkt_i].as_ref()[offset..];
         let can = tcp_packets_can_coalesce(
             pkt,
             iph_len_u8,
@@ -1353,7 +1364,7 @@ fn tcp_gro<B: ExpandBuffer>(
             CanCoalesce::Unavailable => {}
             _ => {
                 let result = coalesce_tcp_packets(
-                    can, pkt, pkt_i, gso_size, seq, psh_set, item, bufs, offset, is_v6,
+                    can, pkt_i, gso_size, seq, psh_set, item, bufs, offset, is_v6,
                 );
 
                 match result {
@@ -1381,6 +1392,7 @@ fn tcp_gro<B: ExpandBuffer>(
     }
 
     // failed to coalesce with any other packets; store the item in the flow
+    let pkt = &bufs[pkt_i].as_ref()[offset..];
     table.insert(
         pkt,
         src_addr_offset,
@@ -1650,8 +1662,9 @@ fn udp_gro<B: ExpandBuffer>(
     table: &mut UdpGROTable,
     is_v6: bool,
 ) -> GroResult {
-    let pkt_storage = bufs[pkt_i].as_ref()[offset..].to_vec();
-    let pkt = pkt_storage.as_slice();
+    // Not copied: bufs[pkt_i] doesn't change until pkt is coalesced, so pkt is
+    // re-borrowed after each write to another buffer.
+    let pkt = &bufs[pkt_i].as_ref()[offset..];
     let mut iph_len = ((pkt[0] & 0x0F) * 4) as usize;
     if is_v6 {
         iph_len = 40;
@@ -1714,7 +1727,9 @@ fn udp_gro<B: ExpandBuffer>(
     let mut pkt_csum_known_invalid = false;
 
     if can == CanCoalesce::Append {
-        match coalesce_udp_packets(pkt, item, bufs, offset, is_v6) {
+        let (pkt_buf, head) = split_shared_mut(bufs, pkt_i, usize::from(item.bufs_index));
+        let pkt = &pkt_buf.as_ref()[offset..];
+        match coalesce_udp_packets(pkt, item, head, offset, is_v6) {
             CoalesceResult::Success => {
                 // 前面是引用，这里不需要再更新
                 // table.update_at(*item, items_len - 1);
@@ -2896,7 +2911,7 @@ mod tests {
     #[test]
     fn udp_coalesce_rejects_packets_larger_than_wire_length_fields() {
         const PACKET_LEN: usize = 33_028;
-        let mut bufs = vec![vec![0; PACKET_LEN]];
+        let mut head = vec![0; PACKET_LEN];
         let pkt = vec![0; PACKET_LEN];
         let mut item = UdpGROItem {
             key: UdpFlowKey {
@@ -2914,10 +2929,10 @@ mod tests {
         };
 
         assert!(matches!(
-            coalesce_udp_packets(&pkt, &mut item, &mut bufs, 0, false),
+            coalesce_udp_packets(&pkt, &mut item, &mut head, 0, false),
             CoalesceResult::ExceedsWireLength
         ));
-        assert_eq!(bufs[0].len(), PACKET_LEN);
+        assert_eq!(head.len(), PACKET_LEN);
         assert_eq!(item.num_merged, 0);
     }
 
@@ -2943,6 +2958,125 @@ mod tests {
         assert_eq!(bufs[0].len(), VIRTIO_NET_HDR_LEN + PACKET_LEN);
         assert_eq!(bufs[1].len(), VIRTIO_NET_HDR_LEN + PACKET_LEN);
 
+        Ok(())
+    }
+
+    /// Sets a TCP packet's ACK, flags and payload bytes, and fixes its checksum.
+    fn rewrite_tcp_packet(pkt: &mut [u8], ack: u32, flags: u8, fill: u8) {
+        let (iph_len, src_at, addr_len) = if pkt[0] >> 4 == 6 {
+            (40, IPV6_SRC_ADDR_OFFSET, 16)
+        } else {
+            (20, IPV4_SRC_ADDR_OFFSET, 4)
+        };
+        let tcph_len = usize::from(pkt[iph_len + 12] >> 4) * 4;
+        pkt[iph_len + 8..iph_len + 12].copy_from_slice(&ack.to_be_bytes());
+        pkt[iph_len + TCP_FLAGS_OFFSET] = flags;
+        pkt[iph_len + tcph_len..].fill(fill);
+        pkt[iph_len + 16..iph_len + 18].fill(0);
+        let pseudo = pseudo_header_checksum_no_fold(
+            IPPROTO_TCP as u8,
+            &pkt[src_at..src_at + addr_len],
+            &pkt[src_at + addr_len..src_at + 2 * addr_len],
+            (pkt.len() - iph_len) as u16,
+        );
+        let tcp_checksum = !checksum(&pkt[iph_len..], pseudo);
+        pkt[iph_len + 16..iph_len + 18].copy_from_slice(&tcp_checksum.to_be_bytes());
+    }
+
+    fn tcp_buf(is_v6: bool, seq: u32, ack: u32, flags: u8, fill: u8, capacity: usize) -> Vec<u8> {
+        let mut pkt = if is_v6 {
+            make_ipv6_tcp_packet(seq, 100)
+        } else {
+            make_ipv4_tcp_packet(seq, 100)
+        };
+        rewrite_tcp_packet(&mut pkt, ack, flags, fill);
+        let mut buf = Vec::with_capacity(capacity);
+        // Non-zero, so the test can tell which virtio headers were rewritten.
+        buf.resize(VIRTIO_NET_HDR_LEN, 0xAA);
+        buf.extend_from_slice(&pkt);
+        buf
+    }
+
+    #[test]
+    fn handle_gro_mixed_batch_coalesces_and_preserves_order() -> io::Result<()> {
+        const BIG: usize = 2 * VIRTIO_NET_HDR_LEN + u16::MAX as usize;
+        const SMALL: usize = VIRTIO_NET_HDR_LEN + 40 + 100;
+        const ACK: u8 = TCP_FLAG_ACK;
+        const ACK_PSH: u8 = TCP_FLAG_ACK | TCP_FLAG_PSH;
+
+        let udp = || {
+            let mut buf = Vec::with_capacity(BIG);
+            buf.resize(VIRTIO_NET_HDR_LEN, 0xAA);
+            buf.extend_from_slice(&make_ipv4_udp_packet_with_declared_len(100, 108));
+            buf
+        };
+        let mut bad_checksum = tcp_buf(false, 401, 1, ACK, 8, BIG);
+        bad_checksum[VIRTIO_NET_HDR_LEN + 20 + 16] ^= 0xFF;
+
+        let mut bufs = vec![
+            tcp_buf(false, 1, 1, ACK, 0, BIG),       // 0: IPv4 flow head
+            tcp_buf(false, 101, 1, ACK, 1, BIG),     // 1: appended to 0
+            tcp_buf(true, 1001, 1, ACK, 2, BIG),     // 2: IPv6 flow head
+            tcp_buf(true, 901, 1, ACK, 3, BIG),      // 3: prepended to 2
+            udp(),                                   // 4: UDP flow head
+            udp(),                                   // 5: appended to 4
+            tcp_buf(false, 201, 1, ACK_PSH, 6, BIG), // 6: appended to 0, sets PSH
+            tcp_buf(false, 301, 1, ACK, 7, BIG),     // 7: can't follow PSH
+            bad_checksum,                            // 8: not coalesced
+            tcp_buf(true, 1101, 1, ACK, 9, BIG),     // 9: appended to 2
+            tcp_buf(false, 1, 2, ACK, 10, SMALL),    // 10: too small to grow
+            tcp_buf(false, 101, 2, ACK, 11, BIG),    // 11: not coalesced
+        ];
+        let original: Vec<Vec<u8>> = bufs.clone();
+
+        let mut table = GROTable::new();
+        table.apply_gro(&mut bufs, VIRTIO_NET_HDR_LEN, true)?;
+        assert_eq!(table.to_write, vec![0, 2, 4, 7, 8, 10, 11]);
+
+        // Checks the virtio header, and that the payload is the payloads of
+        // `segments`, in order.
+        let assert_coalesced =
+            |buf: &[u8], gso_type: u8, headers_len: usize, segments: &[usize]| {
+                let hdr = VirtioNetHdr::decode(buf).unwrap();
+                assert_eq!(hdr.flags, VIRTIO_NET_HDR_F_NEEDS_CSUM);
+                assert_eq!(hdr.gso_type, gso_type);
+                assert_eq!(hdr.gso_size, 100);
+                assert_eq!(usize::from(hdr.hdr_len), headers_len);
+                let expected: Vec<u8> = segments
+                    .iter()
+                    .flat_map(|&i| &original[i][VIRTIO_NET_HDR_LEN + headers_len..])
+                    .copied()
+                    .collect();
+                assert_eq!(buf[VIRTIO_NET_HDR_LEN + headers_len..], expected);
+            };
+
+        // IPv4 TCP: PSH moves to the head; length and IP checksum are updated.
+        assert_coalesced(&bufs[0], VIRTIO_NET_HDR_GSO_TCPV4, 40, &[0, 1, 6]);
+        let pkt = &bufs[0][VIRTIO_NET_HDR_LEN..];
+        assert_eq!(read_be_u16(&pkt[2..]), 340);
+        assert_eq!(checksum(&pkt[..20], 0), 0xFFFF);
+        assert_eq!(read_be_u32(&pkt[24..]), 1);
+        assert_eq!(pkt[20 + TCP_FLAGS_OFFSET], ACK_PSH);
+
+        // IPv6 TCP: the prepended segment's header leads.
+        assert_coalesced(&bufs[2], VIRTIO_NET_HDR_GSO_TCPV6, 60, &[3, 2, 9]);
+        let pkt = &bufs[2][VIRTIO_NET_HDR_LEN..];
+        assert_eq!(read_be_u16(&pkt[4..]), 320);
+        assert_eq!(read_be_u32(&pkt[44..]), 901);
+        // The prepend swapped the old head's buffer into slot 3, unchanged.
+        assert_eq!(bufs[3], original[2]);
+
+        assert_coalesced(&bufs[4], VIRTIO_NET_HDR_GSO_UDP_L4, 28, &[4, 5]);
+        assert_eq!(read_be_u16(&bufs[4][VIRTIO_NET_HDR_LEN + 24..]), 208);
+
+        // Uncoalesced packets get a zeroed virtio header and are unchanged.
+        for i in [7, 8, 10, 11] {
+            assert_eq!(bufs[i][..VIRTIO_NET_HDR_LEN], [0; VIRTIO_NET_HDR_LEN]);
+            assert_eq!(
+                bufs[i][VIRTIO_NET_HDR_LEN..],
+                original[i][VIRTIO_NET_HDR_LEN..]
+            );
+        }
         Ok(())
     }
 

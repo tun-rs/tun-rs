@@ -141,7 +141,8 @@ mod linux_offload {
                     table
                         .apply_gro(black_box(&mut bufs), black_box(VIRTIO_NET_HDR_LEN), false)
                         .unwrap();
-                    black_box(bufs);
+                    // Returned so that criterion drops them outside the timing.
+                    (table, bufs)
                 },
                 BatchSize::SmallInput,
             )
