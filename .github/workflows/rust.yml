@@ -101,6 +101,9 @@ jobs:
           cargo test --doc
           cargo test --doc --features async_tokio,async_framed
           cargo test --doc --features async_io,async_framed
+      - name: GRO allocation test (Linux)
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
+        run: cargo test --test gro_no_alloc
       # The readiness unit tests run on pipes and socketpairs (Linux only).
       - name: Readiness tests (Linux)
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
